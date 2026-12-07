@@ -100,7 +100,7 @@ xzg_audio (常驻, 20KB栈) ── 录音编码 / 播放解码（半双工，共
 | 文件 | 职责 |
 | --- | --- |
 | `app_xiaozhi.cc` | 单所有者控制任务、状态机、超时兜底、按键事件、录音帧发送 |
-| `xiaozhi_protocol.{h,cc}` | WebSocket v3：请求头、`hello` 握手、`session_id`、分片重组、报文解析 |
+| `xiaozhi_protocol.{h,cc}` | WebSocket v1–v3（默认 v1）：请求头、`hello` 握手、`session_id`、分片重组、报文解析 |
 | `xiaozhi_audio.{h,cc}` | ES8311 半双工音频：常驻工作线程、环形缓冲、有界等待、内存闸门 |
 | `xiaozhi_ota.{h,cc}` | 官方后台 OTA/激活：换 `websocket{url,token,version}`、显示激活码 |
 | `xiaozhi_store.{h,cc}` | NVS 配置读写（命名空间 `xiaozhi`，兼容官方 `websocket`） |
@@ -116,8 +116,8 @@ NVS 命名空间 `xiaozhi`（可直接用 `nvs_flash` 工具或后续加串口�
 | --- | --- | --- |
 | `ws_url` | 空 | 自建服务端时填 `ws://192.168.x.x:8000/xiaozhi/v1/` |
 | `token` | 空 | 自建服务端一般留空；官方后台由 OTA 自动写入 |
-| `version` | 3 | 协议版本 |
-| `ota_url` | `https://api.tenclass.net/xiaozhi/ota/` | 自建服务端改这里 |
+| `version` | 1 | 协议版本；官方后台 OTA 会下发并覆盖 |
+| `ota_url` | `CONFIG_XIAOZHI_OTA_URL` | 构建期默认值，见下 |
 | `client_id` | 首次自动生成 | 持久化 UUIDv4，**不要手改**（换了等于换设备身份） |
 
 优先级：**OTA 下发 > `xiaozhi` 命名空间 > 官方同名 `websocket` 命名空间 > 内置默认**。
@@ -135,7 +135,17 @@ NVS 命名空间 `xiaozhi`（可直接用 `nvs_flash` 工具或后续加串口�
 
 ### 自建服务端（xiaozhi-esp32-server）
 
-把 NVS 里的 `ota_url` 指向自建服务端的 OTA 地址，或直接写 `ws_url` + `version`。
+OTA 地址在构建期配置，默认仍指向官方。在自己机器的 `sdkconfig`（已被 git
+忽略）里覆盖，不要把内网地址提交进仓库：
+
+```
+CONFIG_XIAOZHI_OTA_URL="http://<your-server>:8003/xiaozhi/ota/"
+CONFIG_PASSPORT_SNTP_SERVER="<your-ntp-server>"
+```
+
+也可用 `idf.py menuconfig` 在 `Passport OS` 菜单里改。自建服务端只实现协议
+v1 且 OTA 不回 `version`，固件会归一化为 1；换服务器时旧 `token`/`version`
+会被清掉，不会串用官方后台的凭据。首页时钟的 SNTP 服务器同样走构建期配置。
 
 ---
 

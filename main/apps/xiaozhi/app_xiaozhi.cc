@@ -127,7 +127,8 @@ bool s_listen_after_connect = false;
 bool s_cfg_valid = false;
 std::string s_cfg_url;
 std::string s_cfg_token;
-int s_cfg_version = 3;
+// 默认 v1：自建服务端只实现裸 Opus；官方 OTA 返回 version 时会覆盖。
+int s_cfg_version = 1;
 int64_t s_cfg_fetched_ms = 0;
 // 跨 App 切换沿用上次 OTA 结果：OTA 成功时已把 url/token/version 写进 NVS，
 // 退出时只释放堆字符串、记下这个标志；再次进入且未过期就直接用 NVS 配置连 WS，
@@ -399,7 +400,7 @@ void do_connect() {
         if (ota.result == OtaResult::Ok) {
             s_cfg_url = ota.url;
             s_cfg_token = ota.token;
-            s_cfg_version = (ota.version > 0) ? ota.version : 3;
+            s_cfg_version = (ota.version > 0) ? ota.version : 1;
             s_cfg_valid = true;
             s_cfg_fetched_ms = t;
             s_connect_failures = 0;
@@ -427,7 +428,7 @@ void do_connect() {
 
     if (version <= 0) version = store_get_int(kNsXiaozhi, "version", 0);
     if (version <= 0) version = store_get_int(kNsWebsocket, "version", 0);
-    if (version <= 0) version = 3;
+    if (version <= 0) version = 1;
 
     ESP_LOGI(TAG, "Connecting: url=%s version=%d token=%s (free=%u largest=%u)",
              url.c_str(), version, token.empty() ? "(none)" : "(set)",

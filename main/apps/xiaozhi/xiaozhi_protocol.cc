@@ -105,7 +105,7 @@ bool Protocol::Start(const std::string &url, const std::string &token, int versi
     if (mac_address_.empty() || client_id_.empty()) LoadIdentity();
 
     url_ = url;
-    version_ = (version >= 1 && version <= 3) ? version : 3;
+    version_ = (version >= 1 && version <= 3) ? version : 1;
     session_id_.clear();
     hello_ok_ = false;
     critical_events_ = 0;

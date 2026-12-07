@@ -1,0 +1,19 @@
+menu "Passport OS"
+
+config XIAOZHI_OTA_URL
+    string "Xiaozhi OTA endpoint"
+    default "https://api.tenclass.net/xiaozhi/ota/"
+    help
+        Device POSTs here to fetch websocket url/token/version.
+        Point this at a self-hosted server; keep the public default in
+        sdkconfig.defaults and override it only in the local sdkconfig
+        (sdkconfig is git-ignored), so private addresses never land in git.
+
+config PASSPORT_SNTP_SERVER
+    string "SNTP server"
+    default "ntp.aliyun.com"
+    help
+        Used by the home clock. Point this at a LAN NTP server to avoid
+        public time servers; local value lives in the git-ignored sdkconfig.
+
+endmenu

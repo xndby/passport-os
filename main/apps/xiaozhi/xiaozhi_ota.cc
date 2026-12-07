@@ -3,6 +3,7 @@
 
 #include <esp_log.h>
 #include <esp_http_client.h>
+#include "sdkconfig.h"
 #include <esp_crt_bundle.h>
 #include <esp_mac.h>
 #include <esp_random.h>
@@ -21,7 +22,10 @@ namespace {
 
 constexpr int kHttpTimeoutMs = 10000;
 constexpr size_t kRespCap = 1024;   // 官方 OTA 响应实测约 500 字节
-constexpr const char *kDefaultOtaUrl = "https://api.tenclass.net/xiaozhi/ota/";
+#ifndef CONFIG_XIAOZHI_OTA_URL
+#define CONFIG_XIAOZHI_OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
+#endif
+constexpr const char *kDefaultOtaUrl = CONFIG_XIAOZHI_OTA_URL;
 
 int s_last_http_status = 0;
 
@@ -223,14 +227,35 @@ OtaOutcome ota_fetch_config() {
         if (cJSON_IsNumber(ver)) out.version = ver->valueint;
 
         if (!out.url.empty()) {
+            // 自建服务端只实现 v1 且不回 version；旧 NVS 可能还留着官方后台的
+            // version=3，不归一化会导致连上后没有音频。
+            if (out.version <= 0) out.version = 1;
+
+            // 地址变了说明换了服务器：旧服务器的 token/version 不能沿用
+            const std::string prev_url = store_get_string(kNsXiaozhi, "ws_url", "");
+            if (!prev_url.empty() && prev_url != out.url) {
+                store_erase(kNsWebsocket, "token");
+                store_erase(kNsWebsocket, "version");
+                store_erase(kNsXiaozhi, "token");
+                store_erase(kNsXiaozhi, "version");
+            }
+
             // 同时落到官方同名命名空间，便于与官方固件/后台配置互认
             store_set_string(kNsWebsocket, "url", out.url);
-            if (!out.token.empty()) store_set_string(kNsWebsocket, "token", out.token);
-            if (out.version > 0) store_set_int(kNsWebsocket, "version", out.version);
+            if (out.token.empty()) {
+                store_erase(kNsWebsocket, "token");
+            } else {
+                store_set_string(kNsWebsocket, "token", out.token);
+            }
+            store_set_int(kNsWebsocket, "version", out.version);
             // 本应用自己的命名空间（优先读取）
             store_set_string(kNsXiaozhi, "ws_url", out.url);
-            if (!out.token.empty()) store_set_string(kNsXiaozhi, "token", out.token);
-            if (out.version > 0) store_set_int(kNsXiaozhi, "version", out.version);
+            if (out.token.empty()) {
+                store_erase(kNsXiaozhi, "token");
+            } else {
+                store_set_string(kNsXiaozhi, "token", out.token);
+            }
+            store_set_int(kNsXiaozhi, "version", out.version);
 
             out.result = OtaResult::Ok;
             ESP_LOGI(TAG, "Got websocket config: url=%s version=%d token=%s",

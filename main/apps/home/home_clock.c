@@ -3,6 +3,7 @@
 #include "esp_log.h"
 #include "esp_sntp.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 #include <stdio.h>
 #include <time.h>
@@ -13,19 +14,23 @@ static const char *TAG = "home_clock";
 
 #define CLOCK_EPOCH_MIN 1700000000LL /* 2023-11;早于此视为未校时 */
 
+#ifndef CONFIG_PASSPORT_SNTP_SERVER
+#define CONFIG_PASSPORT_SNTP_SERVER "ntp.aliyun.com"
+#endif
+
 static void on_time_sync(struct timeval *tv) {
     if (tv && tv->tv_sec >= CLOCK_EPOCH_MIN) time_sync_set_epoch(tv->tv_sec);
 }
 
 void home_clock_start(void) {
     if (esp_sntp_enabled()) return;
-    // 单服务器(LWIP_SNTP_MAX_SERVERS=1),阿里云节点国内可达性最好;
-    // 解析失败由 SNTP 自身按间隔重试,无需外层重试任务。
+    // 单服务器(LWIP_SNTP_MAX_SERVERS=1);默认阿里云,可在本地 sdkconfig
+    // 改成本机 NTP。解析失败由 SNTP 自身按间隔重试,无需外层重试任务。
     esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "ntp.aliyun.com");
+    esp_sntp_setservername(0, CONFIG_PASSPORT_SNTP_SERVER);
     esp_sntp_set_time_sync_notification_cb(on_time_sync);
     esp_sntp_init();
-    ESP_LOGI(TAG, "SNTP started (ntp.aliyun.com)");
+    ESP_LOGI(TAG, "SNTP started (%s)", CONFIG_PASSPORT_SNTP_SERVER);
 }
 
 void home_clock_stop(void) {
