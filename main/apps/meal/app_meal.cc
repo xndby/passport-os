@@ -159,23 +159,27 @@ void build_records_screen() {
 
     meal_record_t recs[MEAL_RECORD_MAX];
     const int n = meal_records_load(recs, MEAL_RECORD_MAX);
-    char line[40];
+    // 缓冲区按"最坏情况"给足:GCC 的 -Wformat-truncation 会把 int 实参按
+    // 最多 11 位数字算,写死小缓冲会直接编译失败。实参也统一取模成无符号。
+    char line[80];
     if (n == 0) {
         make_label(s_records_screen, "还没有记录", &buddy_font_16, UI_TEXT_DIM, 130, 24);
     }
     for (int i = 0; i < n; ++i) {
-        char date[12] = "--";
-        char clock[8] = "--:--";
+        char date[24] = "--";
+        char clock[24] = "--:--";
         if (recs[i].start_epoch > 1700000000LL) {
             time_t t = (time_t)recs[i].start_epoch + (time_t)time_sync_tz_offset_sec();
             struct tm tmv;
             if (gmtime_r(&t, &tmv)) {
-                snprintf(date, sizeof(date), "%02d/%02d", tmv.tm_mon + 1, tmv.tm_mday);
-                snprintf(clock, sizeof(clock), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+                snprintf(date, sizeof(date), "%02u/%02u", (unsigned)(tmv.tm_mon + 1) % 100u,
+                         (unsigned)tmv.tm_mday % 100u);
+                snprintf(clock, sizeof(clock), "%02u:%02u", (unsigned)tmv.tm_hour % 100u,
+                         (unsigned)tmv.tm_min % 100u);
             }
         }
-        snprintf(line, sizeof(line), "%s %s  %u分%s", date, clock, (unsigned)recs[i].minutes,
-                 recs[i].stopped_by_user ? "" : "·");
+        snprintf(line, sizeof(line), "%s %s  %u分%s", date, clock,
+                 (unsigned)recs[i].minutes % 1000u, recs[i].stopped_by_user ? "" : "·");
         lv_obj_t *row = make_label(s_records_screen, line, &buddy_font_16,
                                    recs[i].stopped_by_user ? UI_TEXT : UI_ACCENT, 40 + i * 22, 20);
         lv_obj_set_style_text_align(row, LV_TEXT_ALIGN_LEFT, 0);
