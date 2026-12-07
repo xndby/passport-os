@@ -21,8 +21,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.artifact_name.outputs.name }}
+    # Optional private endpoints. Set them as repository secrets so home
+    # addresses never land in git; unset means the public defaults apply.
+    env:
+      XIAOZHI_OTA_URL: ${{ secrets.XIAOZHI_OTA_URL }}
+      PASSPORT_SNTP_SERVER: ${{ secrets.PASSPORT_SNTP_SERVER }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Apply private endpoints
+        if: env.XIAOZHI_OTA_URL != ''
+        run: |
+          {
+            echo "CONFIG_XIAOZHI_OTA_URL=\"${XIAOZHI_OTA_URL}\""
+            if [ -n "${PASSPORT_SNTP_SERVER}" ]; then
+              echo "CONFIG_PASSPORT_SNTP_SERVER=\"${PASSPORT_SNTP_SERVER}\""
+            fi
+          } >> sdkconfig.defaults
 
       - name: Restore ccache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
