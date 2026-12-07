@@ -6,6 +6,10 @@
 static int starts,stops,keys;
 static lv_obj_t *screens[APP_ID_COUNT]{};
 static int conversation_requests=0;
+// time_guard 会起 Wi-Fi + SNTP,注册表测试只关心"按键唤醒时是否触发检查"。
+static int time_guard_wake_calls=0;
+void time_guard_on_wake(){++time_guard_wake_calls;}
+bool time_guard_refresh_blocking(uint32_t){return true;}
 void xiaozhi_app_request_conversation(){
  assert(app_registry_get_active()==APP_ID_XIAOZHI);
  assert(screens[APP_ID_XIAOZHI]);
@@ -78,6 +82,7 @@ int main(){
  // Sleep/wake preserves PM lock balance and consumes the waking gesture.
  app_registry_set_screen_timeout(1);mock_now+=2000000;app_registry_tick();assert(!app_registry_screen_is_on());
  app_registry_dispatch_key(BSP_BTN_OK,BTN_EVT_PRESS,0);assert(app_registry_screen_is_on());
+ assert(time_guard_wake_calls>=1);
  app_registry_dispatch_key(BSP_BTN_OK,BTN_EVT_CLICK,0);assert(keys==0);
  app_registry_dispatch_key(BSP_BTN_OK,BTN_EVT_RELEASE,0);assert(keys==0);
  app_registry_dispatch_key(BSP_BTN_OK,BTN_EVT_PRESS,0);app_registry_dispatch_key(BSP_BTN_OK,BTN_EVT_CLICK,0);assert(keys==2);
@@ -89,8 +94,11 @@ int main(){
   assert(!app_registry_screen_is_on()&&*s_display_awake_lock==0);
   mock_now+=11000000;
   const int before_wake=keys;const auto foreground=app_registry_get_active();
+  const int before_guard=time_guard_wake_calls;
   app_registry_dispatch_key(button,BTN_EVT_PRESS,0);
   assert(app_registry_screen_is_on()&&*s_display_awake_lock==1);
+  // 每次按键唤醒都要检查对时是否超龄(一次唤醒一次,不重复)。
+  assert(time_guard_wake_calls==before_guard+1);
   app_registry_dispatch_key(button,BTN_EVT_LONG,0);
   app_registry_dispatch_key(button,BTN_EVT_LONG_UP,0);
   app_registry_dispatch_key(button,BTN_EVT_CLICK,0);
