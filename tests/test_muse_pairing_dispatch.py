@@ -174,6 +174,8 @@ int main(void) {
                          encoding='utf-8')
             binary = c.with_suffix('')
             cjson = Path(os.environ.get('IDF_PATH', '/opt/esp-idf')) / 'components/json/cJSON'
+            if not (cjson / 'cJSON.c').is_file():
+                self.skipTest(f'cJSON not found under {cjson}')
             compiled = subprocess.run([
                 os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-parameter', '-fsanitize=address,undefined',
