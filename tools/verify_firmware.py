@@ -21,6 +21,8 @@ FLASH_SIZE = 8 * 1024 * 1024
 PARTITION_TABLE_OFFSET = 0x8000
 PARTITION_TABLE_SIZE = 0xC00
 APP_MAX_SIZE = 0x400000
+VOICE_OFFSET = 0x620000
+VOICE_SIZE = 0xE0000
 CARDID_OFFSET = 0x410000
 CARDID_SIZE = 0x4000
 RECOVERY_OFFSET = 0x700000
@@ -99,6 +101,9 @@ def verify_protected_layout(merged: bytes, build_dir: Path) -> None:
         "storage": Partition(1, 0x82, 0x420000, 0x200000, "storage"),
         "factory": Partition(0, 0, 0x10000, APP_MAX_SIZE, "factory"),
         "cardid": Partition(1, 2, CARDID_OFFSET, CARDID_SIZE, "cardid"),
+        # Offline voice bank: sits in the free tail before Recovery, so it
+        # touches neither the device identity block nor the user storage.
+        "voice": Partition(1, 0x99, VOICE_OFFSET, VOICE_SIZE, "voice"),
     }
     if "recovery" in by_label:
         expected["recovery"] = Partition(0, 0x20, RECOVERY_OFFSET, RECOVERY_SIZE, "recovery")

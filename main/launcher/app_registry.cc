@@ -6,6 +6,7 @@
 #include "launcher/launcher.h"
 #include "launcher/wifi_setup.h"
 #include "launcher/wake_gate.h"
+#include "apps/school_alarm/school_alarm.h"
 #include "launcher/time_guard.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
@@ -34,6 +35,7 @@ static const char *TAG = "app_registry";
 extern const passport_app_t g_radio_app;
 extern const passport_app_t g_podcast_app;
 extern const passport_app_t g_audiobook_app;
+extern const passport_app_t g_school_alarm_app;
 extern const passport_app_t g_voice_app;
 extern const passport_app_t g_xiaozhi_app;
 extern const passport_app_t g_wifi_app;
@@ -74,7 +76,8 @@ const passport_app_t *const *s_app_list = s_apps;
 size_t s_app_list_count = kAppCount;
 bool feedback_allowed(passport_app_id_t id) {
     return id == APP_ID_HOME || id == APP_ID_LAUNCHER || id == APP_ID_SETTINGS ||
-           id == APP_ID_WIFI || id == APP_ID_STOPWATCH || id == APP_ID_POMODORO || id == APP_ID_TETRIS || id == APP_ID_REMINDERS || id == APP_ID_LISTS;
+           id == APP_ID_WIFI || id == APP_ID_STOPWATCH || id == APP_ID_POMODORO || id == APP_ID_TETRIS || id == APP_ID_REMINDERS || id == APP_ID_LISTS ||
+           id == APP_ID_SCHOOL_ALARM;   // 离线播报失败时仍要能"叮"一声
 }
 std::atomic<passport_app_id_t> s_active_id{APP_ID_LAUNCHER};
 wake_gate_t s_wake_gate{};
@@ -353,6 +356,9 @@ const passport_app_t *app_registry_get_by_id(passport_app_id_t id) {
     // 首页不在 s_apps 轮播列表里,但仍必须能被 switch_to() 直接寻址。
     // 少了这个特判,切回首页会因为找不到 app 实例而停在过渡屏(黑屏)。
     if (id == APP_ID_HOME) return &g_home_app;
+    // 上学提醒同样不占启动器卡片:只在"工作日 6:30-7:15 之间按键唤醒"时
+    // 由唤醒分支自动进入,所以必须能被 switch_to() 直接寻址。
+    if (id == APP_ID_SCHOOL_ALARM) return &g_school_alarm_app;
     if (id == APP_ID_WIFI) return &g_wifi_app; // hidden system setup, never a launcher card
     for (size_t i = 0; i < s_app_list_count; ++i) {
         if (s_app_list[i] && s_app_list[i]->id == id) {
@@ -538,6 +544,15 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
             // 2026-12-07 定制:每次按键唤醒亮屏后,检查上次对时是否超过 8h;
             // 超龄则后台起一次 Wi-Fi + SNTP,完成即断网(不阻塞本次按键)。
             time_guard_on_wake();
+            // 2026-12-07 定制(需求 4):工作日 6:30-7:15 之间按键唤醒亮屏,
+            // 直接进入上学提醒(该应用 start() 里会立刻触发第一次提醒)。
+            if (!xiaozhi_shortcut && s_active_id.load() != APP_ID_SCHOOL_ALARM &&
+                school_alarm_on_wake()) {
+                s_wake_gate = {};
+                app_registry_switch_to(APP_ID_SCHOOL_ALARM);
+                return;
+            }
+            school_alarm_cancel_pending();
             if (!xiaozhi_shortcut) return;
             s_wake_gate = {};
         }

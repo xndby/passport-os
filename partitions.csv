@@ -5,3 +5,8 @@ phy_init, data, phy,     0xf000,   0x1000,
 factory,  app,  factory, 0x10000,  0x400000,
 cardid,   data, nvs,     0x410000, 0x4000,
 storage,  data, spiffs,  0x420000, 0x200000,
+# 离线语音库(2026-12-07):app 分区只剩 ~68 KB,装不下 144 KB 语音素材。
+# 这里用的是 storage 之后、永久 Recovery(0x700000)之前的 896 KB 空闲尾部;
+# 与 cardid/storage/recovery 都不重叠,也不影响这两块受保护区域的布局。
+# 内容由 tools/gen_voice_clips.py 生成,烧录见 tools/flash_device.py --voice。
+voice,    data, 0x99,    0x620000, 0x0e0000,

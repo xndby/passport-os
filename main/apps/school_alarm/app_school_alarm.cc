@@ -1,0 +1,374 @@
+// main/apps/school_alarm/app_school_alarm.cc —— 上学提醒前台界面。
+//
+// 时间表由 school_alarm_core.c 决定(纯逻辑、可宿主测试),这里只负责:
+//   - 把"该不该触发"翻译成亮屏 10 秒的节奏(前 5 秒时间、后 5 秒倒计时);
+//   - 7:10-7:15 的 20 秒亮灭循环;
+//   - 7:15 起的 0.5 秒闪烁收尾,语音播完再等 10 秒熄屏;
+//   - 触发时用离线语音播报(不联网)。
+//
+// 硬件约束(power.h 写死的):深睡期间只有 UP 键能唤醒芯片,OK 键读不到。
+// 所以"全过程可长按确定键退出"实际含义是:亮屏期间长按 OK 退出;
+// 熄屏深睡时只能按 UP 醒来。这不是实现取舍。
+#include "apps/app_base.h"
+#include "school_alarm.h"
+#include "school_alarm_core.h"
+
+#include "app_fonts.h"
+#include "apps/home/home_clock.h"
+#include "apps/voice/time_sync.h"
+#include "bsp_battery.h"
+#include "bsp_display.h"
+#include "launcher/app_registry.h"
+#include "offline_voice/offline_voice.h"
+#include "offline_voice/voice_lines.h"
+#include "ui_pixel.h"
+
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+namespace {
+
+constexpr char kTag[] = "school_alarm";
+// 一次提醒的亮屏时长:前 5 秒时间,后 5 秒倒计时(需求 4)。
+constexpr uint64_t kShowTimeUs = 5000000ULL;
+constexpr uint64_t kShowTotalUs = 10000000ULL;
+// 收尾:语音播完后继续保持闪烁 10 秒再熄屏(需求 4 末段)。
+constexpr uint64_t kExitDelayUs = 10000000ULL;
+// 7:10-7:15 的亮灭循环周期:亮(时间)5s - 灭 5s - 亮(倒计时)5s - 灭 5s。
+constexpr int32_t kLoopPeriodSec = 20;
+constexpr uint32_t kTickMs = 100;
+
+struct Session {
+    school_alarm_state_t core;
+    uint64_t last_fire_us;
+    int32_t last_fire_tod;   // -1 表示本次会话还没触发过
+    uint64_t final_deadline_us;
+    bool active;
+};
+
+Session s_session = {{-1, -1, 0, false, false}, 0, -1, 0, false};
+bool s_pending_begin;
+bool s_backlight_on = true;
+uint16_t s_prev_timeout;
+
+lv_obj_t *s_screen;
+lv_obj_t *s_readout;   // 48px 数字:当前时间或倒计时
+lv_obj_t *s_caption;   // 16px 中文:说明上面那行是什么
+lv_timer_t *s_timer;
+ui_pixel_battery_t s_battery{};
+uint64_t s_battery_updated_us;
+
+// 本地时间:系统时钟(UTC)+ 时区偏移。时间未校准时返回 false。
+bool local_time(int32_t *tod, int *hour, int *minute, int *wday) {
+    if (!home_clock_valid()) return false;
+    const time_t t = time(nullptr) + (time_t)time_sync_tz_offset_sec();
+    struct tm tmv;
+    if (!gmtime_r(&t, &tmv)) return false;
+    if (tod) *tod = tmv.tm_hour * 3600 + tmv.tm_min * 60 + tmv.tm_sec;
+    if (hour) *hour = tmv.tm_hour;
+    if (minute) *minute = tmv.tm_min;
+    if (wday) *wday = tmv.tm_wday;  // 0=周日
+    return true;
+}
+
+void set_screen(bool on) {
+    if (on == s_backlight_on) return;
+    s_backlight_on = on;
+    // 只动背光:面板保持上电,唤醒是瞬时的,不需要 SLPOUT 的 120 ms 稳定等待。
+    // 真正的深睡省电(定时醒来再亮屏)留给"最省电"那条独立改造。
+    bsp_display_backlight(on ? 100 : 0);
+}
+
+lv_obj_t *make_label(const char *text, const lv_font_t *font, uint32_t color,
+                     int y, int h) {
+    lv_obj_t *obj = ui_pixel_label(s_screen, text, font, color);
+    lv_obj_set_pos(obj, 12, y);
+    lv_obj_set_size(obj, 216, h);
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    return obj;
+}
+
+void set_readout_time(int32_t tod) {
+    char text[8];
+    std::snprintf(text, sizeof(text), "%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60));
+    ui_pixel_label_set_text(s_readout, text);
+    ui_pixel_text_color(s_readout, UI_TEXT);
+}
+
+// 倒计时用 mmm:ss 里的 mm:ss;只有"距 7:15"这一个固定目标。
+void set_readout_remaining(int32_t tod) {
+    int32_t minutes = 0, seconds = 0;
+    school_alarm_split_remaining(tod, &minutes, &seconds);
+    char text[16];
+    std::snprintf(text, sizeof(text), "%02d:%02d", (int)minutes, (int)seconds);
+    ui_pixel_label_set_text(s_readout, text);
+    ui_pixel_text_color(s_readout, UI_ACCENT);
+}
+
+void set_caption(const char *text) { ui_pixel_label_set_text(s_caption, text); }
+
+void refresh_battery() {
+    const uint64_t now = esp_timer_get_time();
+    if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
+    ui_pixel_battery_set(&s_battery, bsp_battery_soc());
+    s_battery_updated_us = now;
+}
+
+void end_session(const char *reason) {
+    if (!s_session.active) return;
+    s_session.active = false;
+    s_session.final_deadline_us = 0;
+    offline_voice_stop();
+    set_screen(false);
+    // 会话结束就把息屏权还给系统:空闲时按设置里的超时自动熄屏。
+    app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
+    ESP_LOGI(kTag, "session ended (%s); firings=%u", reason,
+             (unsigned)s_session.core.fired);
+}
+
+void speak_trigger(school_alarm_trigger_t kind, int32_t tod) {
+    voice_clip_t line[OFFLINE_VOICE_MAX_CLIPS];
+    unsigned count = 0;
+    const int hour = (int)(tod / 3600);
+    const int minute = (int)(tod % 3600 / 60);
+    switch (kind) {
+        case SCHOOL_ALARM_TRIGGER_NOW:
+            count = voice_line_clock(hour, minute, VOICE_CLIP_COUNT, line, OFFLINE_VOICE_MAX_CLIPS);
+            break;
+        case SCHOOL_ALARM_TRIGGER_URGENT:
+            count = voice_line_clock(hour, minute, VOICE_CLIP_URGENT, line, OFFLINE_VOICE_MAX_CLIPS);
+            break;
+        case SCHOOL_ALARM_TRIGGER_HURRY:
+            count = voice_line_clock(hour, minute, VOICE_CLIP_HURRY, line, OFFLINE_VOICE_MAX_CLIPS);
+            break;
+        case SCHOOL_ALARM_TRIGGER_FINAL:
+            line[0] = VOICE_CLIP_FINAL;
+            count = 1;
+            break;
+        default:
+            return;
+    }
+    const bool spoke = offline_voice_say(line, count);
+    if (!spoke) {
+        ESP_LOGW(kTag, "offline voice unavailable; trigger %d is silent", (int)kind);
+    }
+    if (kind == SCHOOL_ALARM_TRIGGER_FINAL) {
+        // "语音播放完毕 10 秒钟自动退出" —— 用语音库算出的时长做基准,
+        // 没有语音时退化成"触发后 10 秒",不会卡死在闪烁状态。
+        const uint64_t voice_us = spoke ? (uint64_t)offline_voice_duration_ms(line, count) * 1000ULL : 0;
+        s_session.final_deadline_us = esp_timer_get_time() + voice_us + kExitDelayUs;
+    }
+    ESP_LOGI(kTag, "trigger=%d tod=%02d:%02d:%02d clips=%u spoke=%d", (int)kind, hour, minute,
+             (int)(tod % 60), count, (int)spoke);
+}
+
+void render() {
+    if (!s_screen) return;
+    const uint64_t now = esp_timer_get_time();
+    int32_t tod = 0;
+    int wday = 0;
+    if (!local_time(&tod, nullptr, nullptr, &wday)) {
+        ui_pixel_label_set_text(s_readout, "00:00");
+        ui_pixel_text_color(s_readout, UI_TEXT_DIM);
+        set_caption("时间未校准");
+        set_screen(true);
+        refresh_battery();
+        return;
+    }
+    if (!s_session.active) {
+        set_readout_time(tod);
+        set_caption("上学提醒");
+        refresh_battery();
+        return;
+    }
+
+    const school_alarm_phase_t phase = school_alarm_phase_at(tod);
+    if (phase == SCHOOL_ALARM_PHASE_NONE) {
+        end_session("window closed");
+        return;
+    }
+    if (phase == SCHOOL_ALARM_PHASE_FINAL) {
+        set_readout_time(tod);
+        set_caption("已经 7:15 了");
+        set_screen(((now / 500000ULL) & 1) == 0);  // 0.5 秒闪一次
+        if (s_session.final_deadline_us && now >= s_session.final_deadline_us) {
+            end_session("final done");
+        }
+        refresh_battery();
+        return;
+    }
+    if (phase == SCHOOL_ALARM_PHASE_LOOP) {
+        const int32_t segment = tod % kLoopPeriodSec;
+        if (segment < 5) {
+            set_readout_time(tod);
+            set_caption("现在是");
+            set_screen(true);
+        } else if (segment < 10) {
+            set_screen(false);
+        } else if (segment < 15) {
+            set_readout_remaining(tod);
+            set_caption("距 7:15 还有");
+            set_screen(true);
+        } else {
+            set_screen(false);
+        }
+        refresh_battery();
+        return;
+    }
+
+    // 5 分钟 / 1 分钟节奏:每次触发亮 10 秒,前 5 秒时间,后 5 秒倒计时。
+    if (s_session.last_fire_tod < 0) {
+        set_screen(false);
+        return;
+    }
+    const uint64_t elapsed = now - s_session.last_fire_us;
+    if (elapsed >= kShowTotalUs) {
+        set_screen(false);
+        return;
+    }
+    if (elapsed < kShowTimeUs) {
+        set_readout_time(tod);
+        set_caption("现在是");
+    } else {
+        set_readout_remaining(tod);
+        set_caption("距 7:15 还有");
+    }
+    set_screen(true);
+    refresh_battery();
+}
+
+void begin_session() {
+    int32_t tod = 0;
+    if (!local_time(&tod, nullptr, nullptr, nullptr)) {
+        ESP_LOGW(kTag, "cannot start: clock not calibrated");
+        return;
+    }
+    s_session = {{-1, -1, 0, false, false}, 0, -1, 0, true};
+    // begin() 把首个排程点压到"现在",所以第一次 poll 就触发 —— 这正是
+    // "进入提醒功能时立刻提醒一次"。
+    school_alarm_begin(&s_session.core, tod);
+    app_registry_set_screen_timeout(0);  // 会话自己控制亮灭,别让系统抢先熄屏
+    set_screen(true);
+    ESP_LOGI(kTag, "session begin at %02d:%02d:%02d", (int)(tod / 3600),
+             (int)(tod % 3600 / 60), (int)(tod % 60));
+}
+
+void tick(lv_timer_t *) {
+    if (!s_screen) return;
+    if (!s_session.active) {
+        if (!app_registry_screen_is_on()) return;
+        render();
+        return;
+    }
+    int32_t tod = 0;
+    if (local_time(&tod, nullptr, nullptr, nullptr)) {
+        const school_alarm_trigger_t trigger = school_alarm_poll(&s_session.core, tod);
+        if (trigger != SCHOOL_ALARM_TRIGGER_NONE) {
+            s_session.last_fire_tod = tod;
+            s_session.last_fire_us = esp_timer_get_time();
+            speak_trigger(trigger, tod);
+        }
+    }
+    render();
+}
+
+void start() {
+    if (!bsp_lvgl_lock(1000)) return;
+    if (s_screen) {
+        bsp_lvgl_unlock();
+        return;
+    }
+    s_prev_timeout = app_registry_get_screen_timeout();
+    s_screen = lv_obj_create(nullptr);
+    ui_pixel_background(s_screen);
+    lv_obj_t *top = ui_pixel_top_bar(s_screen);
+    lv_obj_t *title = ui_pixel_label(top, "上学提醒", &buddy_font_16, UI_TEXT);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 42, 0);
+    s_battery = ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT, &lv_font_montserrat_14);
+    s_battery_updated_us = 0;
+
+    s_caption = make_label("上学提醒", &buddy_font_16, UI_TEXT_DIM, 56, 24);
+    s_readout = make_label("00:00", &pomodoro_digits_48, UI_TEXT, 96, 62);
+    ui_pixel_footer(s_screen, "上学提醒", "长按确定退出", &buddy_font_16);
+
+    lv_screen_load(s_screen);
+    if (s_pending_begin) {
+        s_pending_begin = false;
+        begin_session();
+    }
+    render();
+    s_timer = lv_timer_create(tick, kTickMs, nullptr);
+    ESP_LOGI(kTag, "started; active=%d timeout=%u heap=%u", (int)s_session.active,
+             (unsigned)app_registry_get_screen_timeout(), (unsigned)esp_get_free_heap_size());
+    bsp_lvgl_unlock();
+}
+
+void stop() {
+    if (!bsp_lvgl_lock(-1)) return;
+    offline_voice_stop();
+    s_session.active = false;
+    s_pending_begin = false;
+    if (s_timer) {
+        lv_timer_delete(s_timer);
+        s_timer = nullptr;
+    }
+    if (s_screen) {
+        lv_obj_delete(s_screen);
+        s_screen = nullptr;
+    }
+    s_readout = s_caption = nullptr;
+    s_battery = {};
+    // 会话中被切走(用户长按返回):把息屏权还给系统,别让 0 秒超时跟着跑。
+    app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
+    bsp_display_backlight(100);
+    s_backlight_on = true;
+    ESP_LOGI(kTag, "stopped");
+    bsp_lvgl_unlock();
+}
+
+void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
+    (void)button;
+    if (event != BTN_EVT_PRESS && event != BTN_EVT_CLICK) return;
+    if (!bsp_lvgl_lock(300)) return;
+    if (s_screen) {
+        // 提醒的"熄屏"只是背光关闭,系统仍认为屏幕亮着,所以按键不会走
+        // 注册表的唤醒分支。这里补一句:暗屏期间按任意键先点亮。
+        if (!s_backlight_on) set_screen(true);
+        render();
+    }
+    bsp_lvgl_unlock();
+}
+
+}  // namespace
+
+extern const passport_app_t g_school_alarm_app = {
+    .id = APP_ID_SCHOOL_ALARM,
+    .name = "上学提醒",
+    .en_name = "SCHOOL",
+    .desc = "6:30-7:15\n到点提醒出门",
+    .tag = "OFFLINE",
+    .theme_color = 0xF5C86B,
+    .init = nullptr,
+    .start = start,
+    .stop = stop,
+    .on_key = on_key,
+};
+
+extern "C" bool school_alarm_on_wake(void) {
+    int32_t tod = 0;
+    int wday = 0;
+    if (!local_time(&tod, nullptr, nullptr, &wday)) return false;
+    if (!school_alarm_weekday_ok(wday) || !school_alarm_in_window(tod)) return false;
+    s_pending_begin = true;
+    ESP_LOGI(kTag, "auto-enter at %02d:%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60),
+             (int)(tod % 60));
+    return true;
+}
+
+extern "C" void school_alarm_cancel_pending(void) { s_pending_begin = false; }

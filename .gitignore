@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 *.log
 *.bin
+# 离线语音库是源素材(不是构建产物),必须入库;烧录到独立的 voice 分区
+!assets/voice_bank.bin
 *.elf
 *.map
 dist/
