@@ -29,6 +29,7 @@ typedef enum {
     APP_ID_PODCAST,
     APP_ID_AUDIOBOOK,
     APP_ID_SCHOOL_ALARM,   // 上学提醒(不占启动器卡片,唤醒时自动进入)
+    APP_ID_MEAL,           // 吃饭计时(有启动器卡片,窗口内唤醒也自动进入)
     APP_ID_COUNT
 } passport_app_id_t;
 

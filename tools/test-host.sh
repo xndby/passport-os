@@ -53,6 +53,12 @@ python3 tests/test_esp_tls_connect.py
     tests/test_school_alarm.c main/apps/school_alarm/school_alarm_core.c -o "$test_dir/school-alarm"
 "$test_dir/school-alarm"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
+    tests/test_sleep_schedule.c main/launcher/sleep_schedule.c -o "$test_dir/sleep-schedule"
+"$test_dir/sleep-schedule"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
+    tests/test_meal_core.c main/apps/meal/meal_core.c -o "$test_dir/meal-core"
+"$test_dir/meal-core"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
     tests/test_voice_bank.c main/offline_voice/voice_lines.c main/apps/voice/adpcm.c \
     -o "$test_dir/voice-bank"
 "$test_dir/voice-bank" assets/voice_bank.bin

@@ -1,0 +1,444 @@
+// main/apps/meal/app_meal.cc —— 吃饭催促前台。
+//
+// 状态机在 meal_core.c(纯逻辑、可宿主测试),这里只负责:
+//   - 会话计时(单调时间,墙钟中途被对时改掉也不影响);
+//   - 每次提醒亮屏 10 秒(前 5 秒当前时间,后 5 秒已吃时长),其余时间熄屏;
+//   - 长按确定停止 / 满 60 分钟自动停止;
+//   - 停止后:总结 15 秒 → 最近 10 次记录 15 秒 → 熄屏退出,并写一条 NVS 记录。
+//
+// 进入方式有两种:起床窗口内按键唤醒自动进入(meal_on_wake),或从启动器卡片手动进入。
+// 上学提醒没有卡片(需求 B4),吃饭催促有。
+#include "apps/app_base.h"
+#include "meal_core.h"
+#include "meal_records.h"
+
+#include "app_fonts.h"
+#include "apps/home/home_clock.h"
+#include "apps/voice/time_sync.h"
+#include "bsp_battery.h"
+#include "bsp_display.h"
+#include "launcher/app_registry.h"
+#include "offline_voice/offline_voice.h"
+#include "offline_voice/voice_lines.h"
+#include "ui_pixel.h"
+
+#include "esp_log.h"
+#include "esp_timer.h"
+
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+namespace {
+
+constexpr char kTag[] = "meal";
+constexpr uint64_t kShowTimeUs = MEAL_SHOW_SPLIT_SEC * 1000000ULL;
+constexpr uint64_t kShowTotalUs = MEAL_SHOW_SEC * 1000000ULL;
+constexpr uint64_t kSummaryUs = MEAL_SUMMARY_SEC * 1000000ULL;
+constexpr uint64_t kRecordsUs = MEAL_RECORD_SEC * 1000000ULL;
+constexpr uint32_t kTickMs = 200;
+
+enum Phase {
+    PHASE_IDLE = 0,   // 没有会话(手动进来还没开始,或已结束)
+    PHASE_SHOW,       // 一次提醒的 10 秒展示窗
+    PHASE_RUN,        // 会话进行中,但当前不在展示窗(熄屏)
+    PHASE_SUMMARY,    // 结束后的总结页(15 秒)
+    PHASE_RECORDS,    // 结束后最近 10 条记录(15 秒)
+};
+
+struct Session {
+    meal_state_t core;
+    uint64_t start_us;      // 会话起点(单调)
+    int64_t start_epoch;    // 会话起点(墙钟,未校时填 0)
+    uint64_t show_deadline_us;  // 当前展示窗截止
+    uint64_t phase_deadline_us; // SUMMARY / RECORDS 截止
+    int32_t last_minute;    // 最近一次提醒的分钟数
+    bool active;
+};
+
+Session s_session = {{{false, 10, 0}}, 0, 0, 0, 0, 0, false};
+bool s_pending_begin;
+bool s_backlight_on = true;
+uint16_t s_prev_timeout;
+
+lv_obj_t *s_screen;
+lv_obj_t *s_caption;
+lv_obj_t *s_readout;
+lv_obj_t *s_note;
+lv_obj_t *s_footer;
+lv_obj_t *s_records_screen;
+lv_obj_t *s_active_screen;
+lv_timer_t *s_timer;
+ui_pixel_battery_t s_battery{};
+uint64_t s_battery_updated_us;
+
+void begin_session();
+void tick(lv_timer_t *timer);
+
+bool local_now(int32_t *tod, int *wday) {
+    if (!home_clock_valid()) return false;
+    const time_t t = time(nullptr) + (time_t)time_sync_tz_offset_sec();
+    struct tm tmv;
+    if (!gmtime_r(&t, &tmv)) return false;
+    if (tod) *tod = tmv.tm_hour * 3600 + tmv.tm_min * 60 + tmv.tm_sec;
+    if (wday) *wday = tmv.tm_wday;
+    return true;
+}
+
+void set_backlight(bool on) {
+    if (on == s_backlight_on) return;
+    s_backlight_on = on;
+    bsp_display_backlight(on ? 100 : 0);
+}
+
+lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color,
+                     int y, int h) {
+    lv_obj_t *obj = ui_pixel_label(parent, text, font, color);
+    lv_obj_set_pos(obj, 12, y);
+    lv_obj_set_size(obj, 216, h);
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    return obj;
+}
+
+void refresh_battery() {
+    const uint64_t now = esp_timer_get_time();
+    if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
+    s_battery_updated_us = now;
+    ui_pixel_battery_set(&s_battery, bsp_battery_soc());
+}
+
+void set_text(lv_obj_t *label, const char *text) {
+    if (label && text) ui_pixel_label_set_text(label, text);
+}
+
+// "HH:MM"(当前时间)与"MM:SS"(已吃时长)都走这一支。
+void set_readout(int minutes, int seconds) {
+    char text[16];
+    snprintf(text, sizeof(text), "%02u:%02u", (unsigned)(minutes % 100), (unsigned)(seconds % 60));
+    set_text(s_readout, text);
+}
+
+void speak_reminder(int minutes) {
+    voice_clip_t line[OFFLINE_VOICE_MAX_CLIPS];
+    unsigned count = 0;
+    int hours = 0, mins = 0;
+    if (meal_split_hours(minutes, &hours, &mins) && mins == 0) {
+        // 整小时:已经开吃 1 小时了哦
+        line[count++] = VOICE_CLIP_EAT;
+        if (hours >= 1 && hours <= 9) line[count++] = (voice_clip_t)(VOICE_CLIP_D0 + hours);
+        line[count++] = VOICE_CLIP_HOUR_TAIL;
+    } else {
+        count = voice_line_minutes(VOICE_CLIP_EAT, minutes, line, OFFLINE_VOICE_MAX_CLIPS);
+    }
+    if (!offline_voice_say(line, count)) {
+        ESP_LOGW(kTag, "offline voice unavailable; reminder stays silent");
+    }
+}
+
+void add_record(bool stopped_by_user) {
+    meal_record_t rec = {};
+    rec.start_epoch = s_session.start_epoch;
+    const int32_t elapsed = (int32_t)((esp_timer_get_time() - s_session.start_us) / 1000000);
+    int32_t minutes = elapsed / 60;
+    if (minutes > MEAL_LIMIT_MIN) minutes = MEAL_LIMIT_MIN;
+    rec.minutes = (uint16_t)(minutes > 0 ? minutes : 0);
+    rec.stopped_by_user = stopped_by_user ? 1 : 0;
+    if (meal_records_add(&rec) != ESP_OK) ESP_LOGW(kTag, "record not stored");
+}
+
+void build_records_screen() {
+    if (s_records_screen) return;
+    s_records_screen = lv_obj_create(nullptr);
+    ui_pixel_background(s_records_screen);
+    lv_obj_t *top = ui_pixel_top_bar(s_records_screen);
+    lv_obj_t *title = ui_pixel_label(top, "吃饭记录", &buddy_font_16, UI_TEXT);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 42, 0);
+    ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT, &lv_font_montserrat_14);
+
+    meal_record_t recs[MEAL_RECORD_MAX];
+    const int n = meal_records_load(recs, MEAL_RECORD_MAX);
+    char line[40];
+    if (n == 0) {
+        make_label(s_records_screen, "还没有记录", &buddy_font_16, UI_TEXT_DIM, 130, 24);
+    }
+    for (int i = 0; i < n; ++i) {
+        char date[12] = "--";
+        char clock[8] = "--:--";
+        if (recs[i].start_epoch > 1700000000LL) {
+            time_t t = (time_t)recs[i].start_epoch + (time_t)time_sync_tz_offset_sec();
+            struct tm tmv;
+            if (gmtime_r(&t, &tmv)) {
+                snprintf(date, sizeof(date), "%02d/%02d", tmv.tm_mon + 1, tmv.tm_mday);
+                snprintf(clock, sizeof(clock), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+            }
+        }
+        snprintf(line, sizeof(line), "%s %s  %u分%s", date, clock, (unsigned)recs[i].minutes,
+                 recs[i].stopped_by_user ? "" : "·");
+        lv_obj_t *row = make_label(s_records_screen, line, &buddy_font_16,
+                                   recs[i].stopped_by_user ? UI_TEXT : UI_ACCENT, 40 + i * 22, 20);
+        lv_obj_set_style_text_align(row, LV_TEXT_ALIGN_LEFT, 0);
+    }
+    ui_pixel_footer(s_records_screen, "", "长按确定退出", &buddy_font_16);
+}
+
+void show_screen(lv_obj_t *screen) {
+    if (!screen || s_active_screen == screen) return;
+    s_active_screen = screen;
+    lv_screen_load(screen);
+}
+
+void render() {
+    if (!s_screen) return;
+    // 总结页 / 记录页是 tick 自己画的内容,render 别把它刷掉。
+    if (!s_session.active && s_session.phase_deadline_us) {
+        refresh_battery();
+        return;
+    }
+    const uint64_t now = esp_timer_get_time();
+    int32_t tod = 0;
+    if (!local_now(&tod, nullptr)) {
+        show_screen(s_screen);
+        set_readout(0, 0);
+        set_text(s_caption, "时间未校准");
+        set_text(s_note, "");
+        set_backlight(true);
+        refresh_battery();
+        return;
+    }
+
+    switch (s_session.active ? (now < s_session.show_deadline_us ? PHASE_SHOW : PHASE_RUN)
+                             : PHASE_IDLE) {
+        case PHASE_IDLE:
+            show_screen(s_screen);
+            set_text(s_caption, "吃饭计时");
+            set_readout((int)(tod / 3600) % 24, (int)(tod / 60) % 60);
+            set_text(s_note, "长按确定开始/停止");
+            set_backlight(true);
+            break;
+        case PHASE_SHOW: {
+            show_screen(s_screen);
+            const uint64_t elapsed_us = now - s_session.show_deadline_us + kShowTotalUs;
+            if (elapsed_us < kShowTimeUs) {
+                set_text(s_caption, "现在是");
+                set_readout((int)(tod / 3600) % 24, (int)(tod / 60) % 60);
+            } else {
+                const int32_t elapsed = (int32_t)((now - s_session.start_us) / 1000000);
+                set_text(s_caption, "已经开吃");
+                set_readout(elapsed / 60, elapsed % 60);
+            }
+            set_text(s_note, "长按确定停止");
+            set_backlight(true);
+            break;
+        }
+        case PHASE_RUN:
+            set_backlight(false);
+            break;
+        default:
+            break;
+    }
+    refresh_battery();
+}
+
+// 结束会话:写记录 → 总结 15 s → 记录 15 s → 熄屏。
+void finish(bool stopped_by_user) {
+    if (!s_session.active) return;
+    const int32_t elapsed = (int32_t)((esp_timer_get_time() - s_session.start_us) / 1000000);
+    int32_t minutes = elapsed / 60;
+    if (minutes > MEAL_LIMIT_MIN) minutes = MEAL_LIMIT_MIN;
+    if (minutes < 0) minutes = 0;
+
+    s_session.active = false;
+    s_session.core.active = false;
+    offline_voice_stop();
+    add_record(stopped_by_user);
+    ESP_LOGI(kTag, "session ended by %s at %d min; fired=%u",
+             stopped_by_user ? "user" : "auto", (int)minutes, (unsigned)s_session.core.fired);
+
+    // 会话结束就把息屏权还给系统(总结/记录页期间仍由 app 自己控亮)。
+    app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
+    if (s_screen) {
+        s_session.phase_deadline_us = esp_timer_get_time() + kSummaryUs;
+        show_screen(s_screen);
+        char text[32];
+        snprintf(text, sizeof(text), "%d 分钟", (int)minutes);
+        set_text(s_caption, stopped_by_user ? "已停止" : "到点收工");
+        set_text(s_readout, text);
+        set_text(s_note, "马上显示最近记录");
+        set_backlight(true);
+    }
+}
+
+void begin_session() {
+    if (s_session.active) return;
+    int32_t tod = 0;
+    if (!local_now(&tod, nullptr)) {
+        ESP_LOGW(kTag, "cannot start: clock not calibrated");
+        return;
+    }
+    s_session.core = MEAL_STATE_INITIALIZER;
+    meal_begin(&s_session.core);
+    s_session.start_us = esp_timer_get_time();
+    s_session.start_epoch = home_clock_valid() ? (int64_t)time(nullptr) : 0;
+    s_session.show_deadline_us = s_session.start_us + kShowTotalUs;
+    s_session.last_minute = 0;
+    s_session.active = true;
+    app_registry_set_screen_timeout(0);
+    set_backlight(true);
+    ESP_LOGI(kTag, "session begin at %02d:%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60),
+             (int)(tod % 60));
+}
+
+void start() {
+    if (!bsp_lvgl_lock(1000)) return;
+    if (s_screen) {
+        bsp_lvgl_unlock();
+        return;
+    }
+    s_prev_timeout = app_registry_get_screen_timeout();
+    s_screen = lv_obj_create(nullptr);
+    ui_pixel_background(s_screen);
+    lv_obj_t *top = ui_pixel_top_bar(s_screen);
+    lv_obj_t *title = ui_pixel_label(top, "吃饭计时", &buddy_font_16, UI_TEXT);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, 42, 0);
+    s_battery = ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT, &lv_font_montserrat_14);
+    s_battery_updated_us = 0;
+
+    s_caption = make_label(s_screen, "吃饭计时", &buddy_font_16, UI_TEXT_DIM, 72, 24);
+    s_readout = make_label(s_screen, "00:00", &pomodoro_digits_48, UI_TEXT, 108, 62);
+    s_note = make_label(s_screen, "", &buddy_font_16, UI_TEXT_DIM, 196, 22);
+    s_footer = ui_pixel_footer(s_screen, "", "长按确定停止", &buddy_font_16);
+    (void)s_footer;
+    s_active_screen = nullptr;
+
+    if (s_pending_begin) {
+        s_pending_begin = false;
+        begin_session();
+    } else {
+        show_screen(s_screen);
+    }
+    render();
+    s_timer = lv_timer_create(tick, kTickMs, nullptr);
+    ESP_LOGI(kTag, "started; active=%d timeout=%u heap=%u", (int)s_session.active,
+             (unsigned)app_registry_get_screen_timeout(), (unsigned)esp_get_free_heap_size());
+    bsp_lvgl_unlock();
+}
+
+void stop() {
+    if (!bsp_lvgl_lock(-1)) return;
+    offline_voice_stop();
+    if (s_timer) {
+        lv_timer_delete(s_timer);
+        s_timer = nullptr;
+    }
+    if (s_records_screen) {
+        lv_obj_delete(s_records_screen);
+        s_records_screen = nullptr;
+    }
+    if (s_screen) {
+        lv_obj_delete(s_screen);
+        s_screen = nullptr;
+    }
+    s_caption = s_readout = s_note = nullptr;
+    s_active_screen = nullptr;
+    s_battery = {};
+    s_session.active = false;
+    // 会话中把息屏权扣成 0(自己控制亮灭),退出时还给系统。
+    app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
+    set_backlight(true);
+    ESP_LOGI(kTag, "stopped; heap=%u", (unsigned)esp_get_free_heap_size());
+    bsp_lvgl_unlock();
+}
+
+// 长按确定:会话中 = 停止(吞掉事件,不返回上一级);没有会话 = 交给注册表退出。
+bool on_back() {
+    if (!s_session.active) return false;
+    if (!bsp_lvgl_lock(300)) return true;
+    finish(true);
+    bsp_lvgl_unlock();
+    return true;
+}
+
+void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
+    (void)button;
+    if (event != BTN_EVT_PRESS && event != BTN_EVT_CLICK) return;
+    // 卡片进来是"待命"页:按一下确定就开始计时(长按确定在会话中是停止)。
+    if (event == BTN_EVT_CLICK && !s_session.active && !s_session.phase_deadline_us) {
+        begin_session();
+    }
+    if (!bsp_lvgl_lock(300)) return;
+    if (s_screen) {
+        // 暗屏期间按任意键先点亮:提醒的"熄屏"只是关背光,系统仍认为屏幕亮着。
+        if (!s_backlight_on) set_backlight(true);
+        render();
+    }
+    bsp_lvgl_unlock();
+}
+
+}  // namespace
+
+void tick(lv_timer_t *) {
+    if (!s_screen) return;
+    const uint64_t now = esp_timer_get_time();
+
+    if (s_session.active) {
+        const int32_t elapsed = (int32_t)((now - s_session.start_us) / 1000000);
+        int32_t minute = 0;
+        const meal_event_t ev = meal_poll(&s_session.core, elapsed, &minute);
+        if (ev == MEAL_EVENT_REMIND) {
+            s_session.last_minute = minute;
+            s_session.show_deadline_us = now + kShowTotalUs;
+            speak_reminder(minute);
+            ESP_LOGI(kTag, "remind at %d min (elapsed=%ds)", (int)minute, (int)elapsed);
+        } else if (ev == MEAL_EVENT_STOP_AUTO) {
+            finish(false);
+        }
+    } else if (s_session.phase_deadline_us) {
+        // 总结 15 秒 → 最近记录 15 秒 → 回待命页(交给系统按超时熄屏)。
+        if (now >= s_session.phase_deadline_us) {
+            if (s_active_screen == s_screen) {
+                build_records_screen();
+                s_session.phase_deadline_us = now + kRecordsUs;
+                show_screen(s_records_screen ? s_records_screen : s_screen);
+            } else {
+                s_session.phase_deadline_us = 0;
+                show_screen(s_screen);
+                set_backlight(true);
+            }
+        }
+    }
+
+    // 展示窗结束就熄灯,省电;记录页到时也熄灯。
+    if (s_session.active && now >= s_session.show_deadline_us) set_backlight(false);
+    render();
+}
+
+extern const passport_app_t g_meal_app = {
+    .id = APP_ID_MEAL,
+    // 卡片标题只能用 ui_font_20 里已有的字形(20px 子集没有"吃饭"两个字,
+    // 补字形要用开发机上的 lv_font_conv 重新生成 main/fonts/ui_font_20.c)。
+    // 所以卡片叫"计时提醒",应用内页标题仍是"吃饭计时"(16px 正文有这两个字)。
+    .name = "计时提醒",
+    .en_name = "MEAL",
+    .desc = "午/晚饭\n计时与催促",
+    .tag = "TIMER",
+    .theme_color = 0x7AC7A6,
+    .init = nullptr,
+    .start = start,
+    .stop = stop,
+    .on_key = on_key,
+    .on_back = on_back,
+};
+
+extern "C" bool meal_on_wake(void) {
+    int32_t tod = 0;
+    int wday = 0;
+    if (!local_now(&tod, &wday)) return false;
+    if (!meal_in_window(tod, wday)) return false;
+    s_pending_begin = true;
+    ESP_LOGI(kTag, "auto-enter at %02d:%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60),
+             (int)(tod % 60));
+    return true;
+}
+
+extern "C" void meal_cancel_pending(void) { s_pending_begin = false; }

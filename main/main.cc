@@ -3,6 +3,8 @@
 #include "launcher/app_registry.h"
 #include "apps/school_alarm/school_alarm.h"
 #include "apps/voice/time_sync.h"
+#include "apps/home/home_clock.h"
+#include "launcher/sleep_schedule.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
 #include "launcher/ok_gesture.h"
@@ -324,6 +326,22 @@ static void handle_serial_command(int c) {
         app_registry_set_pm_hold(hold);
         ESP_LOGI(TAG, "[SerialCmd] pm hold %s (light sleep %s)",
                  hold ? "on" : "off", hold ? "blocked" : "allowed");
+        return;
+    }
+    // 诊断:打印"下一次该醒的时刻"。执行层还没上线(见 firmware/deep-sleep-design.md),
+    // 这条命令让它可以在不真的睡觉的前提下先核对排程。
+    if (c == 'L') {
+        if (!home_clock_valid()) {
+            ESP_LOGW(TAG, "[SerialCmd] sleep plan: clock not calibrated");
+        } else {
+            const int tz = time_sync_tz_offset_sec();
+            const sleep_plan_t plan = sleep_schedule_plan((int64_t)time(nullptr), tz, 0);
+            struct tm tmv;
+            const time_t wake = (time_t)(plan.wake_epoch + tz);
+            gmtime_r(&wake, &tmv);
+            ESP_LOGI(TAG, "[SerialCmd] sleep plan: target=%d wake=%02d:%02d sleep=%d s (tz=%+d s)",
+                     (int)plan.target, tmv.tm_hour, tmv.tm_min, (int)plan.sleep_sec, tz);
+        }
         return;
     }
     if (c == 'x') { app_registry_dispatch_key(BSP_BTN_OK, BTN_EVT_DOUBLE, 600); return; }

@@ -7,6 +7,7 @@
 #include "launcher/wifi_setup.h"
 #include "launcher/wake_gate.h"
 #include "apps/school_alarm/school_alarm.h"
+#include "apps/meal/meal.h"
 #include "launcher/time_guard.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
@@ -36,6 +37,7 @@ extern const passport_app_t g_radio_app;
 extern const passport_app_t g_podcast_app;
 extern const passport_app_t g_audiobook_app;
 extern const passport_app_t g_school_alarm_app;
+extern const passport_app_t g_meal_app;
 extern const passport_app_t g_voice_app;
 extern const passport_app_t g_xiaozhi_app;
 extern const passport_app_t g_wifi_app;
@@ -64,6 +66,7 @@ const passport_app_t *s_apps[] = {
     &g_xiaozhi_app,
     &g_audiobook_app,
     &g_pomodoro_app,
+    &g_meal_app,       // 吃饭计时:需求 B4 明确保留的手动入口
     &g_settings_app,   // 设置放最后(应用惯用收尾位置)
 };
 
@@ -77,7 +80,8 @@ size_t s_app_list_count = kAppCount;
 bool feedback_allowed(passport_app_id_t id) {
     return id == APP_ID_HOME || id == APP_ID_LAUNCHER || id == APP_ID_SETTINGS ||
            id == APP_ID_WIFI || id == APP_ID_STOPWATCH || id == APP_ID_POMODORO || id == APP_ID_TETRIS || id == APP_ID_REMINDERS || id == APP_ID_LISTS ||
-           id == APP_ID_SCHOOL_ALARM;   // 离线播报失败时仍要能"叮"一声
+           id == APP_ID_SCHOOL_ALARM ||  // 离线播报失败时仍要能"叮"一声
+           id == APP_ID_MEAL;
 }
 std::atomic<passport_app_id_t> s_active_id{APP_ID_LAUNCHER};
 wake_gate_t s_wake_gate{};
@@ -361,6 +365,7 @@ const passport_app_t *app_registry_get_by_id(passport_app_id_t id) {
     // 上学提醒同样不占启动器卡片:只在"工作日 6:30-7:15 之间按键唤醒"时
     // 由唤醒分支自动进入,所以必须能被 switch_to() 直接寻址。
     if (id == APP_ID_SCHOOL_ALARM) return &g_school_alarm_app;
+    if (id == APP_ID_MEAL) return &g_meal_app;
     if (id == APP_ID_WIFI) return &g_wifi_app; // hidden system setup, never a launcher card
     for (size_t i = 0; i < s_app_list_count; ++i) {
         if (s_app_list[i] && s_app_list[i]->id == id) {
@@ -558,6 +563,15 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
                 return;
             }
             if (alarm == SCHOOL_ALARM_WAKE_NONE) school_alarm_cancel_pending();
+            // 吃饭催促:周末 12:00-13:00 / 每天 17:45-18:45。上学提醒没判中才轮到它,
+            // 两者窗口不重叠(6:30-7:15 vs 12:00- / 17:45-)。
+            const bool meal =
+                (!xiaozhi_shortcut && s_active_id.load() != APP_ID_MEAL) ? meal_on_wake() : false;
+            if (meal) {
+                app_registry_switch_to(APP_ID_MEAL);
+                return;
+            }
+            meal_cancel_pending();
             if (!xiaozhi_shortcut) return;
             s_wake_gate = {};
         }

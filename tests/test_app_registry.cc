@@ -1,6 +1,7 @@
 #include "registry_platform.h"
 #include <cstring>
 #include "apps/school_alarm/school_alarm.h"
+#include "apps/meal/meal.h"
 #include "../main/launcher/app_registry.cc"
 #include "apps/netease/netease_controls.h"
 #include "launcher/ok_gesture.h"
@@ -16,6 +17,11 @@ extern "C" school_alarm_wake_t school_alarm_on_wake(){
   return school_alarm_auto_enter?SCHOOL_ALARM_WAKE_ENTER:SCHOOL_ALARM_WAKE_NONE;
 }
 extern "C" void school_alarm_cancel_pending(){}
+// 吃饭催促:唤醒是否请求进入,同理只关心"请求"这件事本身。
+static bool meal_auto_enter=false;
+static int meal_wake_calls=0;
+extern "C" bool meal_on_wake(){++meal_wake_calls;return meal_auto_enter;}
+extern "C" void meal_cancel_pending(){}
 static int time_guard_wake_calls=0;
 void time_guard_on_wake(){++time_guard_wake_calls;}
 bool time_guard_refresh_blocking(uint32_t){return true;}
@@ -39,7 +45,7 @@ const passport_app_t g_radio_app=app(APP_ID_RADIO),g_voice_app=app(APP_ID_VOICE)
  g_wifi_app=app(APP_ID_WIFI),g_settings_app=app(APP_ID_SETTINGS),g_home_app=app(APP_ID_HOME),g_game_app=app(APP_ID_GAME),
  g_tetris_app=app(APP_ID_TETRIS),g_stopwatch_app=app(APP_ID_STOPWATCH),g_sound_jump_app=app(APP_ID_SOUND_JUMP),g_muse_app=app(APP_ID_MUSE),g_pomodoro_app=app(APP_ID_POMODORO),
  g_netease_app=app(APP_ID_NETEASE),g_reminders_app=app(APP_ID_REMINDERS),g_lists_app=app(APP_ID_LISTS),g_podcast_app=app(APP_ID_PODCAST),g_audiobook_app=app(APP_ID_AUDIOBOOK),
- g_school_alarm_app=app(APP_ID_SCHOOL_ALARM);
+ g_school_alarm_app=app(APP_ID_SCHOOL_ALARM),g_meal_app=app(APP_ID_MEAL);
 // 产品侧注册表只暴露 4 个应用,这里换回裁剪前的完整清单:注册表机制的覆盖
 // (堆需求差异、返回层级、干净启动)不该因为产品只上 3 个功能就消失。
 static const passport_app_t *const test_apps[]={
