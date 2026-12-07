@@ -226,10 +226,13 @@ int main() {
     assert(!xiaozhi_app_prepare_stop());s_ota_worker_running=false;
     assert(xiaozhi_app_prepare_stop());
     // Failed startup remains a usable retry page, rather than a frozen old UI.
+    const unsigned wifi_before=mock_wifi_starts;
     s_ctl_task=nullptr;s_app_active=false;mock_task_fail=true;
     xiaozhi_app_start();assert(s_start_failed&&!s_control_running&&status=="启动失败，请重试");
     mock_task_fail=false;xiaozhi_app_on_key(BSP_BTN_OK,BTN_EVT_CLICK,0);
     assert(!s_start_failed&&s_control_running&&s_app_active);
+    // 进入小智按需拉起 Station(退出才断开),启动路径必须触达。
+    assert(mock_wifi_starts>=wifi_before+1);
     s_control_running=false;s_app_active=false;s_ctl_task=nullptr;mock_pending_task=nullptr;
     assert(s_proto_q==&s_proto_queue_storage && s_cmd_q==&s_cmd_queue_storage);
     assert(s_stopped_sem==&s_stopped_storage);

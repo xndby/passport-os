@@ -120,9 +120,13 @@ inline int bsp_audio_write(void *,size_t) {if(mock_on_write) mock_on_write(); re
 inline void settings_set_volume(uint8_t) {}
 constexpr int BSP_BTN_OK=0, BSP_BTN_UP=1, BSP_BTN_DOWN=2;
 enum class WifiPowerSaveLevel { LOW_POWER, BALANCED, PERFORMANCE };
+inline unsigned mock_wifi_starts=0, mock_wifi_stops=0;
 class WifiManager {public: static WifiManager &GetInstance(){static WifiManager w;return w;}
     bool IsConnected() const {return true;}
-    void SetPowerSaveLevel(WifiPowerSaveLevel) {} };
+    void SetPowerSaveLevel(WifiPowerSaveLevel) {}
+    // 2026-12-07 定制:小智按需连网,退出即断网 —— 用计数验证启停各一次。
+    void StartStation() {++mock_wifi_starts;}
+    void StopStation() {++mock_wifi_stops;} };
 
 using esp_websocket_client_handle_t=void *;
 using esp_event_base_t=const char *;
