@@ -23,6 +23,7 @@
 #include "ui_pixel.h"
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 
 #include <cstdio>
@@ -56,7 +57,7 @@ struct Session {
     bool active;
 };
 
-Session s_session = {{{false, 10, 0}}, 0, 0, 0, 0, 0, false};
+Session s_session = {{false, 10, 0}, 0, 0, 0, 0, 0, false};
 bool s_pending_begin;
 bool s_backlight_on = true;
 uint16_t s_prev_timeout;
