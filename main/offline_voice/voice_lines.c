@@ -72,6 +72,15 @@ unsigned voice_line_clock(int hour, int minute, voice_clip_t tail,
     return b.count;
 }
 
+unsigned voice_line_clock_sentence(int hour, int minute, voice_clip_t tail,
+                                   bool leading_now, voice_clip_t *out, unsigned cap) {
+    if (!out || !cap) return 0;
+    if (!leading_now) return voice_line_clock(hour, minute, tail, out, cap);
+    out[0] = VOICE_CLIP_NOW;
+    const unsigned rest = voice_line_clock(hour, minute, tail, out + 1, cap - 1);
+    return rest + 1;  // 即使时间部分被截断,至少还有"现在是"
+}
+
 unsigned voice_line_minutes(voice_clip_t prefix, int minutes,
                             voice_clip_t *out, unsigned cap) {
     if (!out || !cap) return 0;

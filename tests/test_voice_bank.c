@@ -115,6 +115,30 @@ int main(int argc, char **argv) {
                                        VOICE_CLIP_MIN_TAIL};
     expect(out, n, want_eat22, 4);
 
+    /* 整句:6:30 -> 现在是 六 点 三十 分(句首补"现在是") */
+    n = voice_line_clock_sentence(6, 30, VOICE_CLIP_COUNT, true, out, OFFLINE_VOICE_MAX_CLIPS);
+    const voice_clip_t want_now630[] = {VOICE_CLIP_NOW, VOICE_CLIP_D6, VOICE_CLIP_DIAN,
+                                        VOICE_CLIP_THIRTY, VOICE_CLIP_FEN};
+    expect(out, n, want_now630, 5);
+
+    /* 7:13 + 赶紧出门了 -> 现在是 七 点 十三 分 赶紧出门了 */
+    n = voice_line_clock_sentence(7, 13, VOICE_CLIP_HURRY, true, out, OFFLINE_VOICE_MAX_CLIPS);
+    const voice_clip_t want_hurry713[] = {VOICE_CLIP_NOW, VOICE_CLIP_D7, VOICE_CLIP_DIAN,
+                                         VOICE_CLIP_TEN, VOICE_CLIP_D3, VOICE_CLIP_FEN,
+                                         VOICE_CLIP_HURRY};
+    expect(out, n, want_hurry713, 7);
+
+    /* 7:03 + 时间不多了哦 -> 不说"现在是" */
+    n = voice_line_clock_sentence(7, 3, VOICE_CLIP_URGENT, false, out, OFFLINE_VOICE_MAX_CLIPS);
+    const voice_clip_t want_urgent703[] = {VOICE_CLIP_D7, VOICE_CLIP_DIAN, VOICE_CLIP_D0,
+                                          VOICE_CLIP_D3, VOICE_CLIP_FEN, VOICE_CLIP_URGENT};
+    expect(out, n, want_urgent703, 6);
+
+    /* 容量只有 1 时至少保留"现在是",不越界。 */
+    voice_clip_t one[1] = {VOICE_CLIP_COUNT};
+    n = voice_line_clock_sentence(7, 13, VOICE_CLIP_HURRY, true, one, 1);
+    assert(n == 1 && one[0] == VOICE_CLIP_NOW);
+
     /* 容量不够时必须截断而不是越界写。 */
     voice_clip_t tiny[2] = {VOICE_CLIP_COUNT, VOICE_CLIP_COUNT};
     n = voice_line_clock(6, 35, VOICE_CLIP_HURRY, tiny, 2);

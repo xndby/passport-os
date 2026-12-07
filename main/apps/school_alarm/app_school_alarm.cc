@@ -155,13 +155,18 @@ void speak_trigger(school_alarm_trigger_t kind, int32_t tod) {
     const int minute = (int)(tod % 3600 / 60);
     switch (kind) {
         case SCHOOL_ALARM_TRIGGER_NOW:
-            count = voice_line_clock(hour, minute, VOICE_CLIP_COUNT, line, OFFLINE_VOICE_MAX_CLIPS);
+            // "现在是x点x分":句首的 NOW 由 voice_line_clock_sentence 补。
+            count = voice_line_clock_sentence(hour, minute, VOICE_CLIP_COUNT, true, line,
+                                              OFFLINE_VOICE_MAX_CLIPS);
             break;
         case SCHOOL_ALARM_TRIGGER_URGENT:
-            count = voice_line_clock(hour, minute, VOICE_CLIP_URGENT, line, OFFLINE_VOICE_MAX_CLIPS);
+            // "x点x分,时间不多了哦":不说"现在是"。
+            count = voice_line_clock_sentence(hour, minute, VOICE_CLIP_URGENT, false, line,
+                                              OFFLINE_VOICE_MAX_CLIPS);
             break;
         case SCHOOL_ALARM_TRIGGER_HURRY:
-            count = voice_line_clock(hour, minute, VOICE_CLIP_HURRY, line, OFFLINE_VOICE_MAX_CLIPS);
+            count = voice_line_clock_sentence(hour, minute, VOICE_CLIP_HURRY, true, line,
+                                              OFFLINE_VOICE_MAX_CLIPS);
             break;
         case SCHOOL_ALARM_TRIGGER_FINAL:
             line[0] = VOICE_CLIP_FINAL;
