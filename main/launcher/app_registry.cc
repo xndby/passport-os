@@ -66,6 +66,12 @@ const passport_app_t *s_apps[] = {
 };
 
 constexpr size_t kAppCount = sizeof(s_apps) / sizeof(s_apps[0]);
+
+// 注册表机制与"具体有哪些应用"解耦:固件恒用上面的 s_apps;
+// 宿主测试用 app_registry_set_app_list() 换回完整的应用集,这样
+// 堆需求差异、返回层级、干净启动这些机制的覆盖不会随产品裁剪一起消失。
+const passport_app_t *const *s_app_list = s_apps;
+size_t s_app_list_count = kAppCount;
 bool feedback_allowed(passport_app_id_t id) {
     return id == APP_ID_HOME || id == APP_ID_LAUNCHER || id == APP_ID_SETTINGS ||
            id == APP_ID_WIFI || id == APP_ID_STOPWATCH || id == APP_ID_POMODORO || id == APP_ID_TETRIS || id == APP_ID_REMINDERS || id == APP_ID_LISTS;
@@ -307,8 +313,18 @@ void show_clean_launch_notice(passport_app_id_t id) {
 
 } // namespace
 
+void app_registry_set_app_list(const passport_app_t *const *apps, size_t count) {
+    if (apps && count) {
+        s_app_list = apps;
+        s_app_list_count = count;
+    } else {
+        s_app_list = s_apps;
+        s_app_list_count = kAppCount;
+    }
+}
+
 void app_registry_init(void) {
-    ESP_LOGI(TAG, "Initializing app registry with %u apps...", (unsigned)kAppCount);
+    ESP_LOGI(TAG, "Initializing app registry with %u apps...", (unsigned)s_app_list_count);
     if (!s_switch_mutex) s_switch_mutex = xSemaphoreCreateRecursiveMutex();
     if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "display_on", &s_display_awake_lock) == ESP_OK)
         esp_pm_lock_acquire(s_display_awake_lock);
@@ -325,12 +341,12 @@ void app_registry_init(void) {
 }
 
 size_t app_registry_get_count(void) {
-    return kAppCount;
+    return s_app_list_count;
 }
 
 const passport_app_t *app_registry_get_by_index(size_t index) {
-    if (index >= kAppCount) return nullptr;
-    return s_apps[index];
+    if (index >= s_app_list_count) return nullptr;
+    return s_app_list[index];
 }
 
 const passport_app_t *app_registry_get_by_id(passport_app_id_t id) {
@@ -338,9 +354,9 @@ const passport_app_t *app_registry_get_by_id(passport_app_id_t id) {
     // 少了这个特判,切回首页会因为找不到 app 实例而停在过渡屏(黑屏)。
     if (id == APP_ID_HOME) return &g_home_app;
     if (id == APP_ID_WIFI) return &g_wifi_app; // hidden system setup, never a launcher card
-    for (size_t i = 0; i < kAppCount; ++i) {
-        if (s_apps[i] && s_apps[i]->id == id) {
-            return s_apps[i];
+    for (size_t i = 0; i < s_app_list_count; ++i) {
+        if (s_app_list[i] && s_app_list[i]->id == id) {
+            return s_app_list[i];
         }
     }
     return nullptr;

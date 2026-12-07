@@ -15,6 +15,11 @@ size_t app_registry_get_count(void);
 // 获取指定索引的应用描述
 const passport_app_t *app_registry_get_by_index(size_t index);
 
+// 替换注册表的应用清单(传 NULL/0 恢复固件内置清单)。
+// 宿主测试用它换回完整应用集,使注册表机制的覆盖不随产品裁剪消失。
+// 必须在 app_registry_init() 之前调用。
+void app_registry_set_app_list(const passport_app_t *const *apps, size_t count);
+
 // 获取指定 ID 的应用描述
 const passport_app_t *app_registry_get_by_id(passport_app_id_t id);
 

@@ -30,6 +30,12 @@ const passport_app_t g_radio_app=app(APP_ID_RADIO),g_voice_app=app(APP_ID_VOICE)
  g_wifi_app=app(APP_ID_WIFI),g_settings_app=app(APP_ID_SETTINGS),g_home_app=app(APP_ID_HOME),g_game_app=app(APP_ID_GAME),
  g_tetris_app=app(APP_ID_TETRIS),g_stopwatch_app=app(APP_ID_STOPWATCH),g_sound_jump_app=app(APP_ID_SOUND_JUMP),g_muse_app=app(APP_ID_MUSE),g_pomodoro_app=app(APP_ID_POMODORO),
  g_netease_app=app(APP_ID_NETEASE),g_reminders_app=app(APP_ID_REMINDERS),g_lists_app=app(APP_ID_LISTS),g_podcast_app=app(APP_ID_PODCAST),g_audiobook_app=app(APP_ID_AUDIOBOOK);
+// 产品侧注册表只暴露 4 个应用,这里换回裁剪前的完整清单:注册表机制的覆盖
+// (堆需求差异、返回层级、干净启动)不该因为产品只上 3 个功能就消失。
+static const passport_app_t *const test_apps[]={
+ &g_xiaozhi_app,&g_radio_app,&g_netease_app,&g_podcast_app,&g_audiobook_app,&g_voice_app,
+ &g_muse_app,&g_pomodoro_app,&g_stopwatch_app,&g_reminders_app,&g_lists_app,&g_tetris_app,
+ &g_game_app,&g_sound_jump_app,&g_settings_app};
 static bool mock_reminder_active=false;
 namespace reminders {
  bool alarm_active(){return mock_reminder_active;}
@@ -60,6 +66,7 @@ int main(){
   assert(app_registry_background_idle()==!streaming);
  }
  s_active_id.store(APP_ID_LAUNCHER);s_screen_on.store(true);
+ app_registry_set_app_list(test_apps,sizeof(test_apps)/sizeof(test_apps[0]));
  app_registry_init();app_registry_switch_to(APP_ID_HOME);assert(starts==1);
  mock_reminder_active=true;assert(!app_registry_sound_notice()&&alarm_attempts==0);mock_reminder_active=false;
  assert(mock_socket_cleanups==2);
