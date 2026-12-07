@@ -188,6 +188,36 @@ static void test_voice_text(void) {
     assert(tiny[sizeof(tiny) - 1] == '\0');
 }
 
+static void test_readout_format(void) {
+    char buf[16];
+    // 分钟必须对 60 取模:tod/60 是"当天第几分钟",对 100 取模会得到 06:90。
+    school_alarm_format_clock(TOD(6, 30, 12), buf, sizeof(buf));
+    assert(strcmp(buf, "06:30") == 0);
+    school_alarm_format_clock(TOD(6, 5, 0), buf, sizeof(buf));
+    assert(strcmp(buf, "06:05") == 0);
+    school_alarm_format_clock(TOD(7, 15, 0), buf, sizeof(buf));
+    assert(strcmp(buf, "07:15") == 0);
+    school_alarm_format_clock(0, buf, sizeof(buf));
+    assert(strcmp(buf, "00:00") == 0);
+    school_alarm_format_clock(TOD(23, 59, 59), buf, sizeof(buf));
+    assert(strcmp(buf, "23:59") == 0);
+    // 每小时第 60 分钟不该出现。
+    school_alarm_format_clock(TOD(9, 7, 0), buf, sizeof(buf));
+    assert(strcmp(buf, "09:07") == 0);
+    // 容量不足 6 字节时不写。
+    char tiny[5] = "xxxx";
+    school_alarm_format_clock(TOD(6, 30, 0), tiny, sizeof(tiny));
+    assert(strcmp(tiny, "xxxx") == 0);
+
+    // 倒计时:距 07:15 的 mm:ss。
+    school_alarm_format_countdown(TOD(6, 30, 12), buf, sizeof(buf));
+    assert(strcmp(buf, "44:48") == 0);
+    school_alarm_format_countdown(TOD(7, 14, 30), buf, sizeof(buf));
+    assert(strcmp(buf, "00:30") == 0);
+    school_alarm_format_countdown(TOD(7, 16, 0), buf, sizeof(buf));
+    assert(strcmp(buf, "00:00") == 0);
+}
+
 static void test_state_size(void) {
     assert(sizeof(school_alarm_state_t) <= 24);
 }
@@ -203,6 +233,7 @@ int main(void) {
     test_enter_during_loop_phase();
     test_deactivate_after_window();
     test_voice_text();
+    test_readout_format();
     test_state_size();
     puts("school_alarm_core: PASS");
     return 0;

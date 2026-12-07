@@ -38,6 +38,22 @@ void school_alarm_split_remaining(int32_t tod, int32_t *out_min, int32_t *out_se
     if (out_sec) *out_sec = left % 60;
 }
 
+void school_alarm_format_clock(int32_t tod, char *buf, size_t cap) {
+    if (!buf || cap < 6) return;
+    if (tod < 0) tod = 0;
+    // 无符号实参 + 取模:避免 -Wformat-truncation 把最坏情况算进长度。
+    snprintf(buf, cap, "%02u:%02u", (unsigned)(tod / 3600) % 24u,
+             (unsigned)(tod / 60) % 60u);
+}
+
+void school_alarm_format_countdown(int32_t tod, char *buf, size_t cap) {
+    if (!buf || cap < 6) return;
+    int32_t min = 0;
+    int32_t sec = 0;
+    school_alarm_split_remaining(tod, &min, &sec);
+    snprintf(buf, cap, "%02u:%02u", (unsigned)(min % 100), (unsigned)(sec % 60));
+}
+
 // "严格晚于 tod"的下一个排程点。跨相位时自动切到下一段的节奏。
 static int32_t next_due_after(int32_t tod) {
     if (tod < SCHOOL_ALARM_GRID_END) {

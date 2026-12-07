@@ -72,6 +72,12 @@ int32_t school_alarm_remaining_sec(int32_t tod);
 // 拆成"几分几秒",供倒计时界面使用。
 void school_alarm_split_remaining(int32_t tod, int32_t *out_min, int32_t *out_sec);
 
+// 界面读数。放进 core 是为了可宿主测试:分钟必须对 60 取模(而不是对 100),
+// 否则 06:30 会被画成 "06:90"。cap 不足 6 字节时不动 buf。
+void school_alarm_format_clock(int32_t tod, char *buf, size_t cap);
+// 距 07:15 的倒计时 "MM:SS"。
+void school_alarm_format_countdown(int32_t tod, char *buf, size_t cap);
+
 // 进入提醒:active=true,并把首个排程点压到"现在",使下一次 poll 立刻触发。
 void school_alarm_begin(school_alarm_state_t *s, int32_t tod);
 

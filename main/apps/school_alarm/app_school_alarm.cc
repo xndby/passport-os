@@ -97,22 +97,18 @@ lv_obj_t *make_label(const char *text, const lv_font_t *font, uint32_t color,
 }
 
 void set_readout_time(int32_t tod) {
-    // 24 字节 + 取模后的无符号实参:GCC 的 -Wformat-truncation 才不会把
-    // "int 可能是 -2147483648" 算进最坏长度里报错。
-    char text[24];
-    std::snprintf(text, sizeof(text), "%02u:%02u",
-                  (unsigned)(tod / 3600) % 100u, (unsigned)(tod / 60) % 100u);
+    // 格式化放在 core 里(school_alarm_format_clock),分钟对 60 取模这件事
+    // 由 tests/test_school_alarm.c 盯着——这里只负责把字符串放到屏幕上。
+    char text[16];
+    school_alarm_format_clock(tod, text, sizeof(text));
     ui_pixel_label_set_text(s_readout, text);
     ui_pixel_text_color(s_readout, UI_TEXT);
 }
 
-// 倒计时用 mmm:ss 里的 mm:ss;只有"距 7:15"这一个固定目标。
+// 倒计时用 mm:ss;只有"距 7:15"这一个固定目标。
 void set_readout_remaining(int32_t tod) {
-    int32_t minutes = 0, seconds = 0;
-    school_alarm_split_remaining(tod, &minutes, &seconds);
-    char text[24];
-    std::snprintf(text, sizeof(text), "%02u:%02u",
-                  (unsigned)minutes % 100u, (unsigned)seconds % 100u);
+    char text[16];
+    school_alarm_format_countdown(tod, text, sizeof(text));
     ui_pixel_label_set_text(s_readout, text);
     ui_pixel_text_color(s_readout, UI_ACCENT);
 }
