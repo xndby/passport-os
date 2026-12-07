@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -69,7 +70,8 @@ Request s_request;
 std::atomic<uint32_t> s_generation{0};
 std::atomic<bool> s_busy{false};
 std::atomic<unsigned> s_spoken{0}, s_failed{0}, s_cancelled{0};
-int16_t s_pcm[kBlockSamples];
+// 解码缓冲按需 malloc:1600 样本 = 3.2 KB,放进 .bss 会吃掉
+// verify_sram_budget 给首个堆区留的全部余量(CI 恰好卡在 73728 上限)。
 
 SemaphoreHandle_t mutex() {
     if (!s_mutex) s_mutex = xSemaphoreCreateMutexStatic(&s_mutex_buf);
@@ -142,18 +144,18 @@ const BankEntry *clip_entry(voice_clip_t id) {
     return s_entries[(unsigned)id].samples ? &s_entries[(unsigned)id] : nullptr;
 }
 
-bool stream_clip(const BankEntry *entry, uint32_t generation) {
+bool stream_clip(const BankEntry *entry, uint32_t generation, int16_t *pcm) {
     const uint8_t *cursor = s_bank + s_data_offset + entry->offset;
     uint32_t remaining = entry->samples;
     while (remaining) {
         if (s_generation.load(std::memory_order_acquire) != generation) return false;
         const uint32_t n = remaining > kBlockSamples ? kBlockSamples : remaining;
         const size_t bytes = ADPCM_HEADER_BYTES + n / 2;
-        if (adpcm_decode_block(cursor, bytes, n, s_pcm, kBlockSamples) != n) {
+        if (adpcm_decode_block(cursor, bytes, n, pcm, kBlockSamples) != n) {
             ESP_LOGW(kTag, "decode shortfall at %u samples", (unsigned)n);
             return false;
         }
-        if (bsp_audio_write(s_pcm, n * sizeof(int16_t)) != ESP_OK) return false;
+        if (bsp_audio_write(pcm, n * sizeof(int16_t)) != ESP_OK) return false;
         cursor += bytes;
         remaining -= n;
     }
@@ -184,6 +186,13 @@ void play_request(const Request &request) {
         bsp_audio_deinit();
         return;
     }
+    int16_t *pcm = static_cast<int16_t *>(std::malloc(kBlockSamples * sizeof(int16_t)));
+    if (!pcm) {
+        s_failed.fetch_add(1);
+        ESP_LOGW(kTag, "no memory for the decode buffer");
+        bsp_audio_deinit();
+        return;
+    }
     bool complete = true;
     for (unsigned i = 0; i < request.count && complete; ++i) {
         const BankEntry *entry = clip_entry(request.clips[i]);
@@ -191,15 +200,16 @@ void play_request(const Request &request) {
             ESP_LOGW(kTag, "clip %u missing", (unsigned)request.clips[i]);
             continue;
         }
-        complete = stream_clip(entry, generation);
+        complete = stream_clip(entry, generation, pcm);
     }
     if (complete) {
         // 紧凑 DMA 环只容 40 ms:补一块静音让它排空,再等 60 ms 才拆 codec,
         // 否则 TTS 尾巴会被截断(用户听起来像"说到一半没了")。
-        std::memset(s_pcm, 0, sizeof(s_pcm));
-        bsp_audio_write(s_pcm, sizeof(s_pcm));
+        std::memset(pcm, 0, kBlockSamples * sizeof(int16_t));
+        bsp_audio_write(pcm, kBlockSamples * sizeof(int16_t));
         vTaskDelay(pdMS_TO_TICKS(60));
     }
+    std::free(pcm);
     bsp_audio_deinit();
     if (complete) {
         s_spoken.fetch_add(1);

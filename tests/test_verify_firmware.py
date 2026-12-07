@@ -17,7 +17,8 @@ def table():
         v.Partition(1, 1, 0xF000, 0x1000, 'phy_init'),
         v.Partition(1, 0x82, 0x420000, 0x200000, 'storage'),
         v.Partition(0, 0, 0x10000, v.APP_MAX_SIZE, 'factory'),
-        v.Partition(1, 2, v.CARDID_OFFSET, v.CARDID_SIZE, 'cardid')))
+        v.Partition(1, 2, v.CARDID_OFFSET, v.CARDID_SIZE, 'cardid'),
+        v.Partition(1, 0x99, v.VOICE_OFFSET, v.VOICE_SIZE, 'voice')))
     raw += b'\xeb\xeb' + b'\xff' * 14 + hashlib.md5(raw).digest()
     return raw.ljust(v.PARTITION_TABLE_SIZE, b'\xff')
 
