@@ -64,11 +64,12 @@ int main(){
     queue.push_back({0,BTN_EVT_RELEASE,15});
     while(!queue.empty()){auto msg=queue.front();queue.pop_front();dispatch_input_message(msg);}
     assert((handled==std::vector<int>{-1,'m','[',']','v','?','1','3',-2}));
-    // Offline: only the press (not the release) asks Wi-Fi to rescan.
-    assert(scans==1);
+    // 2026-12-07 定制:平时断网省电 —— 离线按键不再顺手扫全频段
+    // (旧实现每次按下都 ScanNow,与"只有小智/听书才连网"直接冲突)。
+    assert(scans==0);
     wifi_connected=true;handled.clear();
     dispatch_input_message({0,BTN_EVT_PRESS,15});dispatch_input_message({kPowerCommand,BTN_EVT_CLICK,2});
-    assert(scans==1 && (handled==std::vector<int>{-1}) && (power_stages==std::vector<uint8_t>{2}));
+    assert(scans==0 && (handled==std::vector<int>{-1}) && (power_stages==std::vector<uint8_t>{2}));
     input=std::string(20,'v');at=0;handled.clear();
     try{serial_cmd_task(nullptr);}catch(Done&){}
     assert(queue.size()==16 && dropped==4 && handled.empty());
@@ -87,4 +88,4 @@ with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)/'input.cpp';p.write_text(code)
     subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined',str(p),'-o',str(p.with_suffix(''))],check=True)
     subprocess.run([str(p.with_suffix(''))],check=True)
-print('Unified input: serial producer isolation, mixed FIFO order, bounded overflow, power routing, offline key rescan: PASS')
+print('Unified input: serial producer isolation, mixed FIFO order, bounded overflow, power routing, no offline key rescan: PASS')
