@@ -2,6 +2,7 @@
 #include "launcher/timer_resume.h"
 #include "launcher/app_registry.h"
 #include "apps/school_alarm/school_alarm.h"
+#include "apps/voice/time_sync.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
 #include "launcher/ok_gesture.h"
@@ -37,6 +38,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+
+#include <time.h>
 
 #if !defined(CONFIG_PM_ENABLE) || !defined(CONFIG_FREERTOS_USE_TICKLESS_IDLE)
 #error "Passport OS requires PM and tickless idle; regenerate sdkconfig from sdkconfig.defaults before building."
@@ -298,6 +301,19 @@ static void handle_serial_command(int c) {
     }
     // Diagnostic equivalent of the resolved physical double-click. It uses
     // the same wake/lifecycle/one-shot conversation path, not a direct mic call.
+    // 诊断:把系统时钟拨到一个固定的工作日早晨。上学提醒只能用真机在
+    // 6:30-7:15 验收,不可能每天守着——拨好时间再等它自己息屏,然后按
+    // 一次 UP 就等于"早上按键唤醒",整场会照排程跑。
+    //   'C' = 周二 06:29(息屏后唤醒落在 06:30,进窗口即第一次提醒)
+    //   'c' = 周二 07:10(唤醒落在 07:11,循环段 + 07:15 收尾闪烁)
+    if (c == 'C' || c == 'c') {
+        const int64_t epoch = (c == 'C') ? 1796682540LL : 1796685000LL;
+        time_sync_set_epoch(epoch);
+        ESP_LOGI(TAG, "[SerialCmd] clock forced to 2026-12-08 %s +08 (epoch=%lld, settimeofday=%s)",
+                 c == 'C' ? "06:29:00" : "07:10:00", (long long)epoch,
+                 time(nullptr) > 1700000000LL ? "ok" : "failed");
+        return;
+    }
     if (c == 'x') { app_registry_dispatch_key(BSP_BTN_OK, BTN_EVT_DOUBLE, 600); return; }
     if (c == 'u' || c == 'U' || c == '+') {
         ESP_LOGI(TAG, "[SerialCmd] UP (+) button clicked");
