@@ -7,6 +7,11 @@ static int starts,stops,keys;
 static lv_obj_t *screens[APP_ID_COUNT]{};
 static int conversation_requests=0;
 // time_guard 会起 Wi-Fi + SNTP,注册表测试只关心"按键唤醒时是否触发检查"。
+// 上学提醒同样只关心"唤醒时是否请求进入"(提醒剧本由 test_voice_bank 覆盖)。
+static bool school_alarm_auto_enter=false;
+static int school_alarm_wake_calls=0;
+extern "C" bool school_alarm_on_wake(){++school_alarm_wake_calls;return school_alarm_auto_enter;}
+extern "C" void school_alarm_cancel_pending(){}
 static int time_guard_wake_calls=0;
 void time_guard_on_wake(){++time_guard_wake_calls;}
 bool time_guard_refresh_blocking(uint32_t){return true;}
@@ -29,7 +34,8 @@ static passport_app_t app(passport_app_id_t id){passport_app_t a{};a.id=id;a.nam
 const passport_app_t g_radio_app=app(APP_ID_RADIO),g_voice_app=app(APP_ID_VOICE),g_xiaozhi_app=app(APP_ID_XIAOZHI),
  g_wifi_app=app(APP_ID_WIFI),g_settings_app=app(APP_ID_SETTINGS),g_home_app=app(APP_ID_HOME),g_game_app=app(APP_ID_GAME),
  g_tetris_app=app(APP_ID_TETRIS),g_stopwatch_app=app(APP_ID_STOPWATCH),g_sound_jump_app=app(APP_ID_SOUND_JUMP),g_muse_app=app(APP_ID_MUSE),g_pomodoro_app=app(APP_ID_POMODORO),
- g_netease_app=app(APP_ID_NETEASE),g_reminders_app=app(APP_ID_REMINDERS),g_lists_app=app(APP_ID_LISTS),g_podcast_app=app(APP_ID_PODCAST),g_audiobook_app=app(APP_ID_AUDIOBOOK);
+ g_netease_app=app(APP_ID_NETEASE),g_reminders_app=app(APP_ID_REMINDERS),g_lists_app=app(APP_ID_LISTS),g_podcast_app=app(APP_ID_PODCAST),g_audiobook_app=app(APP_ID_AUDIOBOOK),
+ g_school_alarm_app=app(APP_ID_SCHOOL_ALARM);
 // 产品侧注册表只暴露 4 个应用,这里换回裁剪前的完整清单:注册表机制的覆盖
 // (堆需求差异、返回层级、干净启动)不该因为产品只上 3 个功能就消失。
 static const passport_app_t *const test_apps[]={

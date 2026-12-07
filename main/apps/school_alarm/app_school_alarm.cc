@@ -95,8 +95,11 @@ lv_obj_t *make_label(const char *text, const lv_font_t *font, uint32_t color,
 }
 
 void set_readout_time(int32_t tod) {
-    char text[8];
-    std::snprintf(text, sizeof(text), "%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60));
+    // 24 字节 + 取模后的无符号实参:GCC 的 -Wformat-truncation 才不会把
+    // "int 可能是 -2147483648" 算进最坏长度里报错。
+    char text[24];
+    std::snprintf(text, sizeof(text), "%02u:%02u",
+                  (unsigned)(tod / 3600) % 100u, (unsigned)(tod / 60) % 100u);
     ui_pixel_label_set_text(s_readout, text);
     ui_pixel_text_color(s_readout, UI_TEXT);
 }
@@ -105,8 +108,9 @@ void set_readout_time(int32_t tod) {
 void set_readout_remaining(int32_t tod) {
     int32_t minutes = 0, seconds = 0;
     school_alarm_split_remaining(tod, &minutes, &seconds);
-    char text[16];
-    std::snprintf(text, sizeof(text), "%02d:%02d", (int)minutes, (int)seconds);
+    char text[24];
+    std::snprintf(text, sizeof(text), "%02u:%02u",
+                  (unsigned)minutes % 100u, (unsigned)seconds % 100u);
     ui_pixel_label_set_text(s_readout, text);
     ui_pixel_text_color(s_readout, UI_ACCENT);
 }
