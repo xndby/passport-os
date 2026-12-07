@@ -55,10 +55,9 @@ static void dispatch_input_message(const KeyMessage &msg) {
     if (msg.button == kSerialCommand) handle_serial_command(msg.mv);
     else if (msg.button == kPowerCommand) power_hold(static_cast<uint8_t>(msg.mv));
     else {
-        // Phone hotspot just switched on? Any key while offline rescans now.
-        if (msg.event == BTN_EVT_PRESS && !WifiManager::GetInstance().IsConnected()) {
-            WifiManager::GetInstance().ScanNow();
-        }
+        // 2026-12-07 定制:去掉了"任意按键在离线时触发 ScanNow"的旧逻辑 ——
+        // 它会让每次按键都做一次全频段扫描,和"平时断网省电"的目标冲突。
+        // 需要联网的场景(小智/听书/唤醒补对时)由各自入口显式 StartStation。
         app_registry_dispatch_key(msg.button, msg.event, msg.mv);
     }
 }
@@ -456,8 +455,10 @@ extern "C" void app_main(void) {
     timers_restore_after_restart();
     bool chime = true;
     if (!SsidManager::GetInstance().GetSsidList().empty()) {
-        ESP_LOGI(TAG, "Stored Wi-Fi found, starting station auto-connect in background...");
-        WifiManager::GetInstance().StartStation();
+        // 2026-12-07 定制:Wi-Fi 按需。开机不再自动拉起 Station —— 只有进入
+        // 小智/听书、或唤醒后发现超过 8h 未对时,才由对应模块主动 StartStation,
+        // 用完立即 StopStation。待机电流因此不再被 lwIP 常驻拖高。
+        ESP_LOGI(TAG, "Stored Wi-Fi found; station stays down until an app needs it");
         if (clean_target != APP_ID_COUNT) {
             ESP_LOGI(TAG, "Clean launch into app %d", (int)clean_target);
             chime = false;

@@ -19,6 +19,10 @@ void home_clock_stop(void);
 // 系统时钟是否已校准(2023 年之后视为有效;PC 校时或 SNTP 均可达成)。
 bool home_clock_valid(void);
 
+// 最近一次 SNTP 成功时刻(epoch 秒),0 表示从未成功过。掉电保留(NVS)。
+// 2026-12-07 定制:供"唤醒后超过 8h 未对时就补一次"使用。
+int64_t home_clock_last_sync(void);
+
 // "12:34" / "--:--"
 void home_clock_format_time(char *buf, size_t cap);
 

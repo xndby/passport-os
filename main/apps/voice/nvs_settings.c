@@ -10,6 +10,7 @@ static const char *TAG = "settings";
 
 static const char *K_TZ_HOUR = "tz_hour";
 static const char *K_TZ_MIN = "tz_min";
+static const char *K_LAST_SYNC = "last_sync";
 
 esp_err_t nvs_settings_init(void) {
     nvs_handle_t h;
@@ -63,6 +64,29 @@ esp_err_t nvs_settings_set_tz_min(int16_t minutes) {
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     ESP_LOGI(TAG, "tz_min = %d", (int)minutes);
+    return e;
+}
+
+esp_err_t nvs_settings_get_last_sync(int64_t *epoch) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(APP_NS, NVS_READONLY, &h);
+    if (e != ESP_OK) return ESP_ERR_NVS_NOT_FOUND;
+    int64_t v = 0;
+    e = nvs_get_i64(h, K_LAST_SYNC, &v);
+    nvs_close(h);
+    if (e != ESP_OK || v <= 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (epoch) *epoch = v;
+    return ESP_OK;
+}
+
+esp_err_t nvs_settings_set_last_sync(int64_t epoch) {
+    if (epoch <= 0) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(APP_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_i64(h, K_LAST_SYNC, epoch);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
     return e;
 }
 

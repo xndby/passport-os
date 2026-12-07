@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "apps/voice/time_sync.h"
+#include "apps/voice/nvs_settings.h"
 
 static const char *TAG = "home_clock";
 
@@ -18,8 +19,24 @@ static const char *TAG = "home_clock";
 #define CONFIG_PASSPORT_SNTP_SERVER "ntp.aliyun.com"
 #endif
 
+// 2026-12-07 定制:记录最近一次 SNTP 成功时刻(epoch 秒),掉电保留。
+// "超过 8h 未对时"的判断只依赖这个值与当前时间之差,与时区设置无关。
+static volatile int64_t s_last_sync;
+
 static void on_time_sync(struct timeval *tv) {
-    if (tv && tv->tv_sec >= CLOCK_EPOCH_MIN) time_sync_set_epoch(tv->tv_sec);
+    if (tv && tv->tv_sec >= CLOCK_EPOCH_MIN) {
+        time_sync_set_epoch(tv->tv_sec);
+        s_last_sync = (int64_t)tv->tv_sec;
+        nvs_settings_set_last_sync(s_last_sync);
+        ESP_LOGI(TAG, "Time synced, last_sync=%lld", (long long)s_last_sync);
+    }
+}
+
+int64_t home_clock_last_sync(void) {
+    if (s_last_sync > 0) return s_last_sync;
+    int64_t v = 0;
+    if (nvs_settings_get_last_sync(&v) == ESP_OK) s_last_sync = v;
+    return s_last_sync;
 }
 
 void home_clock_start(void) {

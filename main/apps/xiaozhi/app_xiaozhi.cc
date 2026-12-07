@@ -892,6 +892,8 @@ void xiaozhi_app_init(void) {
 
 void xiaozhi_app_start(void) {
     s_start_failed = false;
+    // 2026-12-07 定制:Wi-Fi 按需 —— 只有进入小智才拉起 Station,退出时断开。
+    WifiManager::GetInstance().StartStation();
     // 2026-09-13 修复(A4):旧逻辑只判 s_app_active。若上一次 stop() 没能收掉
     // 控制任务(Stop 被丢 / 卡在连接里),这里会再建一个 xzg_ctl —— 两个任务
     // 同时操作 proto() 与音频服务,必然踩文件头记录过的 use-after-free。
@@ -992,6 +994,7 @@ void xiaozhi_app_stop(void) {
         // 控制任务已经退出：这里仍然把协议栈和音频收干净，保证幂等
         do_stop_app();
         xiaozhi::ui_hide();
+        WifiManager::GetInstance().StopStation();  // 2026-12-07 定制:退出即断网
         return;
     }
 
@@ -1004,6 +1007,8 @@ void xiaozhi_app_stop(void) {
     } else {
         xiaozhi::ui_hide();
     }
+    // 2026-12-07 定制:退出即断网(StopStation 幂等,控制任务晚退出也安全)。
+    WifiManager::GetInstance().StopStation();
 }
 
 void xiaozhi_app_on_key(uint8_t btn, app_btn_event_t event, uint16_t mv) {

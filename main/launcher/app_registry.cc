@@ -6,6 +6,7 @@
 #include "launcher/launcher.h"
 #include "launcher/wifi_setup.h"
 #include "launcher/wake_gate.h"
+#include "launcher/time_guard.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
 #include "esp_log.h"
@@ -54,21 +55,13 @@ namespace {
 // 首页(APP_ID_HOME)**不在这里** —— 它是底座而非一张卡,改由
 // app_registry_get_by_id() 单独寻址,这样 switch_to(APP_ID_HOME) 才不会找不到而黑屏。
 // AI设备(AI设备/Codex 陪伴精灵)已于 2026-09-12 移除,见 docs/app-review-2026-09-12.md。
+// 2026-12-07 定制版:只保留 小智 / 听书 / 番茄时钟 / 设置。
+// 其余应用(广播/网易云/播客/语音/Muse/秒表/提醒/清单/俄罗斯方块/游戏/声跳)
+// 暂不从注册表暴露 —— 首页与切屏都不再出现,内部残留 id 由 switch_to() 守卫拦截。
 const passport_app_t *s_apps[] = {
     &g_xiaozhi_app,
-    &g_radio_app,
-    &g_netease_app,
-    &g_podcast_app,
     &g_audiobook_app,
-    &g_voice_app,
-    &g_muse_app,
     &g_pomodoro_app,
-    &g_stopwatch_app,
-    &g_reminders_app,
-    &g_lists_app,
-    &g_tetris_app,
-    &g_game_app,
-    &g_sound_jump_app,
     &g_settings_app,   // 设置放最后(应用惯用收尾位置)
 };
 
@@ -526,6 +519,9 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
                 bsp_lvgl_unlock();
             }
             ESP_LOGI(TAG, "Screen woken up by key press");
+            // 2026-12-07 定制:每次按键唤醒亮屏后,检查上次对时是否超过 8h;
+            // 超龄则后台起一次 Wi-Fi + SNTP,完成即断网(不阻塞本次按键)。
+            time_guard_on_wake();
             if (!xiaozhi_shortcut) return;
             s_wake_gate = {};
         }

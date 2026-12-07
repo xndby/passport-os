@@ -1073,6 +1073,8 @@ void apply_intent(Session &v, const voice_intent::Request &intent) {
 }
 
 void start() {
+    // 2026-12-07 定制:Wi-Fi 按需 —— 听书是流媒体,只有进入本应用才连网。
+    WifiManager::GetInstance().StartStation();
     if (!bsp_lvgl_lock(1000)) return;
     exiting.store(false);
     session = new (std::nothrow) Session;
@@ -1111,6 +1113,8 @@ bool prepare_stop() {
 }
 
 void stop() {
+    // 2026-12-07 定制:退出即断网;放在最前,连 lock 失败路径也不会把网留着。
+    WifiManager::GetInstance().StopStation();
     if (!bsp_lvgl_lock(-1)) return;
     if (timer) { lv_timer_delete(timer); timer = nullptr; }
     if (screen) { lv_obj_delete(screen); screen = nullptr; }
