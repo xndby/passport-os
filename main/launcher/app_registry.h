@@ -60,6 +60,12 @@ bool app_registry_wake_for_notice(void);
 // Caller holds LVGL lock. Never wait for the lifecycle lock or seize audio.
 bool app_registry_sound_notice(void);
 
+// 诊断用:熄屏时不释放 PM 锁,让芯片不进 light sleep。
+// 本机 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y + CONFIG_PM_ENABLE=y,面板一睡
+// USB-Serial/JTAG 就跟着停摆,串口调试(包括模拟按键唤醒)全部失联——
+// 真机验收"早上按键唤醒"时必须先打开这个开关,按电源键以外没有别的办法。
+void app_registry_set_pm_hold(bool on);
+
 #ifdef __cplusplus
 }
 #endif

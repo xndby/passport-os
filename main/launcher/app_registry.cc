@@ -191,6 +191,8 @@ std::atomic<passport_app_id_t> s_pending_target{APP_ID_COUNT};
 esp_pm_lock_handle_t s_display_awake_lock = nullptr;
 std::atomic<int64_t> s_last_activity_us{0};
 std::atomic<uint16_t> s_screen_timeout_seconds{60};
+// 诊断:熄屏时保留 PM 锁,避免 light sleep 掐断 USB-Serial/JTAG 控制台。
+std::atomic<bool> s_pm_hold{false};
 
 // 长按 OK 强制返回标志
 bool s_ok_long_triggered = false;
@@ -685,7 +687,10 @@ void app_registry_tick(void) {
             lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
             if (refr) lv_timer_pause(refr);
             s_screen_on.store(false, std::memory_order_release);
-            if (s_display_awake_lock) esp_pm_lock_release(s_display_awake_lock);
+            // 诊断口:面板已经睡,但如果还要用串口验收,就别把 PM 锁还回去。
+            if (s_display_awake_lock && !s_pm_hold.load(std::memory_order_acquire)) {
+                esp_pm_lock_release(s_display_awake_lock);
+            }
             bsp_lvgl_unlock();
             ESP_LOGI(TAG, "Screen blanked after %u seconds", (unsigned)timeout);
         }
@@ -742,6 +747,10 @@ bool app_registry_screen_is_on(void) { return s_screen_on.load(std::memory_order
 bool app_registry_background_idle(void) {
     return !s_screen_on.load(std::memory_order_acquire) &&
            power_save_level_for(s_active_id.load()) == WifiPowerSaveLevel::LOW_POWER;
+}
+
+void app_registry_set_pm_hold(bool on) {
+    s_pm_hold.store(on, std::memory_order_release);
 }
 
 void app_registry_log_display_state(void) {

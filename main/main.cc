@@ -314,6 +314,18 @@ static void handle_serial_command(int c) {
                  time(nullptr) > 1700000000LL ? "ok" : "failed");
         return;
     }
+    // 诊断:熄屏时不要释放 PM 锁。本机用 USB-Serial/JTAG 当控制台,面板一睡
+    // 芯片就进 light sleep,USB 跟着停摆 —— 之后既看不到日志,也无法用串口
+    // 模拟"早上按 UP 唤醒"(那一按只在屏幕确实熄灭时才会走唤醒分支)。
+    // 打开它才能验收整场提醒,否则每次息屏都要人手按一下真按键。
+    if (c == 'Z') {
+        static bool hold = false;
+        hold = !hold;
+        app_registry_set_pm_hold(hold);
+        ESP_LOGI(TAG, "[SerialCmd] pm hold %s (light sleep %s)",
+                 hold ? "on" : "off", hold ? "blocked" : "allowed");
+        return;
+    }
     if (c == 'x') { app_registry_dispatch_key(BSP_BTN_OK, BTN_EVT_DOUBLE, 600); return; }
     if (c == 'u' || c == 'U' || c == '+') {
         ESP_LOGI(TAG, "[SerialCmd] UP (+) button clicked");
