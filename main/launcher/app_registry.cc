@@ -546,13 +546,16 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
             time_guard_on_wake();
             // 2026-12-07 定制(需求 4):工作日 6:30-7:15 之间按键唤醒亮屏,
             // 直接进入上学提醒(该应用 start() 里会立刻触发第一次提醒)。
-            if (!xiaozhi_shortcut && s_active_id.load() != APP_ID_SCHOOL_ALARM &&
-                school_alarm_on_wake()) {
-                s_wake_gate = {};
+            const school_alarm_wake_t alarm =
+                (!xiaozhi_shortcut && s_active_id.load() != APP_ID_SCHOOL_ALARM)
+                    ? school_alarm_on_wake() : SCHOOL_ALARM_WAKE_NONE;
+            if (alarm == SCHOOL_ALARM_WAKE_ENTER) {
+                // 保留已布防的唤醒门:这次按键只是"点亮 + 进提醒",它的
+                // CLICK/RELEASE 尾巴不该落到提醒应用里。下一次 PRESS 才恢复输入。
                 app_registry_switch_to(APP_ID_SCHOOL_ALARM);
                 return;
             }
-            school_alarm_cancel_pending();
+            if (alarm == SCHOOL_ALARM_WAKE_NONE) school_alarm_cancel_pending();
             if (!xiaozhi_shortcut) return;
             s_wake_gate = {};
         }

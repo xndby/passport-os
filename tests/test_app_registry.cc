@@ -1,5 +1,6 @@
 #include "registry_platform.h"
 #include <cstring>
+#include "apps/school_alarm/school_alarm.h"
 #include "../main/launcher/app_registry.cc"
 #include "apps/netease/netease_controls.h"
 #include "launcher/ok_gesture.h"
@@ -10,7 +11,10 @@ static int conversation_requests=0;
 // 上学提醒同样只关心"唤醒时是否请求进入"(提醒剧本由 test_voice_bank 覆盖)。
 static bool school_alarm_auto_enter=false;
 static int school_alarm_wake_calls=0;
-extern "C" bool school_alarm_on_wake(){++school_alarm_wake_calls;return school_alarm_auto_enter;}
+extern "C" school_alarm_wake_t school_alarm_on_wake(){
+  ++school_alarm_wake_calls;
+  return school_alarm_auto_enter?SCHOOL_ALARM_WAKE_ENTER:SCHOOL_ALARM_WAKE_NONE;
+}
 extern "C" void school_alarm_cancel_pending(){}
 static int time_guard_wake_calls=0;
 void time_guard_on_wake(){++time_guard_wake_calls;}
@@ -122,7 +126,7 @@ int main(){
   assert(keys==before_wake+2&&app_registry_get_active()==foreground);
  }
  // Waking does not shorten the configured idle timeout to the old 10 s lock timer.
- app_registry_set_screen_timeout(300);mock_now+=11000000;app_registry_tick();
+app_registry_set_screen_timeout(300);mock_now+=11000000;app_registry_tick();
  assert(app_registry_screen_is_on()&&*s_display_awake_lock==1);
  mock_now+=290000000;app_registry_tick();
  assert(!app_registry_screen_is_on()&&*s_display_awake_lock==0);
@@ -327,6 +331,27 @@ int main(){
  assert(app_registry_take_clean_launch()==APP_ID_MUSE);
  app_registry_switch_to(APP_ID_MUSE);assert(app_registry_get_active()==APP_ID_MUSE&&mock_restarts==3);
  mock_largest=40000;mock_free=100000;
+ // 唤醒亮屏时若上学提醒判定"该进入",注册表直接切过去,并且这次手势的尾巴
+ // 仍被唤醒门吃掉(只有下一次 PRESS 才把输入交还给应用)。
+ {
+ school_alarm_auto_enter=true;
+ app_registry_switch_to(APP_ID_HOME);
+ app_registry_set_screen_timeout(1);mock_now+=2000000;app_registry_tick();
+ assert(!app_registry_screen_is_on());
+ mock_now+=11000000;const int before_alarm_wake=school_alarm_wake_calls;const int before_alarm_key=keys;
+ app_registry_dispatch_key(BSP_BTN_UP,BTN_EVT_PRESS,0);
+ assert(school_alarm_wake_calls==before_alarm_wake+1);
+ assert(app_registry_screen_is_on()&&app_registry_get_active()==APP_ID_SCHOOL_ALARM);
+ app_registry_dispatch_key(BSP_BTN_UP,BTN_EVT_CLICK,0);
+ app_registry_dispatch_key(BSP_BTN_UP,BTN_EVT_RELEASE,0);
+ assert(keys==before_alarm_key&&app_registry_get_active()==APP_ID_SCHOOL_ALARM);
+ // 提醒应用自己就是前台时不再重复请求进入(否则每次唤醒都重开会话)。
+ const int steady_wake=school_alarm_wake_calls;
+ app_registry_set_screen_timeout(1);mock_now+=2000000;app_registry_tick();
+ mock_now+=11000000;app_registry_dispatch_key(BSP_BTN_UP,BTN_EVT_PRESS,0);
+ assert(school_alarm_wake_calls==steady_wake&&app_registry_get_active()==APP_ID_SCHOOL_ALARM);
+ school_alarm_auto_enter=false;
+ }
  mock_active=nullptr;for(auto *p:mock_screens)delete p;mock_screens.clear();
  delete s_switch_mutex;delete s_display_awake_lock;
  puts("Registry: pending worker gate, feedback ownership, single click, wake gesture, latest target and screen lifecycle, clean launch PASS");

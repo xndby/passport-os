@@ -53,12 +53,14 @@ struct Session {
 
 Session s_session = {{-1, -1, 0, false, false}, 0, -1, 0, false};
 bool s_pending_begin;
+bool s_waiting_clock;  // 唤醒时时钟不可信,等对时后再判定
 bool s_backlight_on = true;
 uint16_t s_prev_timeout;
 
 lv_obj_t *s_screen;
 lv_obj_t *s_readout;   // 48px 数字:当前时间或倒计时
 lv_obj_t *s_caption;   // 16px 中文:说明上面那行是什么
+lv_obj_t *s_date;      // 16px:日期 + 星期,给"熄灯待命"的静止画面一点信息
 lv_timer_t *s_timer;
 ui_pixel_battery_t s_battery{};
 uint64_t s_battery_updated_us;
@@ -116,6 +118,20 @@ void set_readout_remaining(int32_t tod) {
 }
 
 void set_caption(const char *text) { ui_pixel_label_set_text(s_caption, text); }
+
+void set_date_line(bool clock_valid) {
+    char date[16] = {0};
+    char weekday[12] = {0};
+    if (clock_valid) {
+        home_clock_format_date(date, sizeof(date));
+        home_clock_format_weekday(weekday, sizeof(weekday));
+        char line[32];
+        std::snprintf(line, sizeof(line), "%s %s", date, weekday);
+        ui_pixel_label_set_text(s_date, line);
+    } else {
+        ui_pixel_label_set_text(s_date, "");
+    }
+}
 
 void refresh_battery() {
     const uint64_t now = esp_timer_get_time();
@@ -181,10 +197,12 @@ void render() {
         ui_pixel_label_set_text(s_readout, "00:00");
         ui_pixel_text_color(s_readout, UI_TEXT_DIM);
         set_caption("时间未校准");
+        set_date_line(false);
         set_screen(true);
         refresh_battery();
         return;
     }
+    set_date_line(true);
     if (!s_session.active) {
         set_readout_time(tod);
         set_caption("上学提醒");
@@ -297,9 +315,11 @@ void start() {
     s_battery = ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT, &lv_font_montserrat_14);
     s_battery_updated_us = 0;
 
-    s_caption = make_label("上学提醒", &buddy_font_16, UI_TEXT_DIM, 56, 24);
-    s_readout = make_label("00:00", &pomodoro_digits_48, UI_TEXT, 96, 62);
-    ui_pixel_footer(s_screen, "上学提醒", "长按确定退出", &buddy_font_16);
+    // 竖直方向居中一点:标题 26px,底部还有两行页脚,中间留给读数。
+    s_caption = make_label("上学提醒", &buddy_font_16, UI_TEXT_DIM, 72, 24);
+    s_readout = make_label("00:00", &pomodoro_digits_48, UI_TEXT, 108, 62);
+    s_date = make_label("", &buddy_font_16, UI_TEXT_DIM, 196, 22);
+    ui_pixel_footer(s_screen, "", "长按确定退出", &buddy_font_16);
 
     lv_screen_load(s_screen);
     if (s_pending_begin) {
@@ -326,7 +346,7 @@ void stop() {
         lv_obj_delete(s_screen);
         s_screen = nullptr;
     }
-    s_readout = s_caption = nullptr;
+    s_readout = s_caption = s_date = nullptr;
     s_battery = {};
     // 会话中被切走(用户长按返回):把息屏权还给系统,别让 0 秒超时跟着跑。
     app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
@@ -364,15 +384,40 @@ extern const passport_app_t g_school_alarm_app = {
     .on_key = on_key,
 };
 
-extern "C" bool school_alarm_on_wake(void) {
+extern "C" school_alarm_wake_t school_alarm_on_wake(void) {
     int32_t tod = 0;
     int wday = 0;
-    if (!local_time(&tod, nullptr, nullptr, &wday)) return false;
-    if (!school_alarm_weekday_ok(wday) || !school_alarm_in_window(tod)) return false;
+    if (!local_time(&tod, nullptr, nullptr, &wday)) {
+        // 对时已由 time_guard_on_wake() 在后台发起,这里只登记"等结果"。
+        s_waiting_clock = true;
+        ESP_LOGW(kTag, "clock not calibrated on wake; waiting for SNTP");
+        return SCHOOL_ALARM_WAKE_WAIT_CLOCK;
+    }
+    s_waiting_clock = false;
+    if (!school_alarm_weekday_ok(wday) || !school_alarm_in_window(tod)) return SCHOOL_ALARM_WAKE_NONE;
     s_pending_begin = true;
     ESP_LOGI(kTag, "auto-enter at %02d:%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60),
              (int)(tod % 60));
+    return SCHOOL_ALARM_WAKE_ENTER;
+}
+
+extern "C" bool school_alarm_pending_enter(void) {
+    if (!s_waiting_clock) return false;
+    int32_t tod = 0;
+    int wday = 0;
+    if (!local_time(&tod, nullptr, nullptr, &wday)) return false;  // 还没对上
+    s_waiting_clock = false;
+    if (!school_alarm_weekday_ok(wday) || !school_alarm_in_window(tod)) {
+        ESP_LOGI(kTag, "clock synced outside the window; not entering");
+        return false;
+    }
+    s_pending_begin = true;
+    ESP_LOGI(kTag, "auto-enter after sync at %02d:%02d:%02d", (int)(tod / 3600),
+             (int)(tod % 3600 / 60), (int)(tod % 60));
     return true;
 }
 
-extern "C" void school_alarm_cancel_pending(void) { s_pending_begin = false; }
+extern "C" void school_alarm_cancel_pending(void) {
+    s_pending_begin = false;
+    s_waiting_clock = false;
+}

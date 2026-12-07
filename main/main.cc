@@ -1,6 +1,7 @@
 #include "launcher/launcher.h"
 #include "launcher/timer_resume.h"
 #include "launcher/app_registry.h"
+#include "apps/school_alarm/school_alarm.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
 #include "launcher/ok_gesture.h"
@@ -260,6 +261,16 @@ static void system_monitor_task(void *arg) {
 
         app_registry_tick();
         pomodoro_service_tick();
+        // 唤醒时时钟还不可信(RTC 掉过电)→ 对时完成后补一次上学提醒判定。
+        if (school_alarm_pending_enter() &&
+            app_registry_get_active() != APP_ID_SCHOOL_ALARM) {
+            // 判定可能刚好落在"唤醒后又放着不管"的暗屏期间,先把面板点亮再切。
+            if (bsp_lvgl_lock(200)) {
+                app_registry_wake_for_notice();
+                bsp_lvgl_unlock();
+            }
+            app_registry_switch_to(APP_ID_SCHOOL_ALARM);
+        }
         if (app_registry_get_active() == APP_ID_LAUNCHER && app_registry_screen_is_on()) {
             bsp_lvgl_lock(-1);
             if (app_registry_screen_is_on()) launcher_ui_update_status();
