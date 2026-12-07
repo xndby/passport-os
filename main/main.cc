@@ -1,6 +1,8 @@
 #include "launcher/launcher.h"
 #include "launcher/timer_resume.h"
 #include "launcher/app_registry.h"
+#include "offline_voice/offline_voice.h"
+#include "offline_voice/voice_clips.h"
 #include "launcher/ok_gesture.h"
 #include "boot_chime.h"
 #include "ui_sfx.h"
@@ -269,6 +271,20 @@ static void system_monitor_task(void *arg) {
 static void handle_serial_command(int c) {
     if (c == 'R') { app_registry_switch_to(APP_ID_REMINDERS); return; }
     if (c == 'N') { app_registry_switch_to(APP_ID_NETEASE); return; }
+    // 上学提醒没有启动器卡片(B4),验收/排障需要一条直达入口。
+    if (c == 'S') { app_registry_switch_to(APP_ID_SCHOOL_ALARM); return; }
+    // 离线语音自检:不依赖 6:30-7:15 窗口,直接播"现在是七点十五分",
+    // 用来确认 voice 分区可映射、ADPCM 解码与喇叭通路正常。
+    if (c == 'V') {
+        static const voice_clip_t kDemo[] = {
+            VOICE_CLIP_NOW, VOICE_CLIP_D7, VOICE_CLIP_DIAN,
+            VOICE_CLIP_D1, VOICE_CLIP_D5, VOICE_CLIP_FEN,
+        };
+        const bool ok = offline_voice_say(kDemo, sizeof(kDemo) / sizeof(kDemo[0]));
+        ESP_LOGI(TAG, "[SerialCmd] offline voice demo: %s (bank available=%d)",
+                 ok ? "queued" : "skipped", (int)offline_voice_available());
+        return;
+    }
     // Diagnostic equivalent of the resolved physical double-click. It uses
     // the same wake/lifecycle/one-shot conversation path, not a direct mic call.
     if (c == 'x') { app_registry_dispatch_key(BSP_BTN_OK, BTN_EVT_DOUBLE, 600); return; }
@@ -435,6 +451,9 @@ extern "C" void app_main(void) {
 
     // 3. 初始化 Launcher 与应用注册表 (仅载入启动器，不预加载子 App)
     app_registry_init();
+    // 开机就把语音库探一次:分区没烧录/魔数不符要立刻在日志里看到,
+    // 而不是等到第一次播报才发现"没声音"。
+    ESP_LOGI(TAG, "Offline voice bank: %s", offline_voice_available() ? "ready" : "unavailable");
     // 磷光开机动画(~0.9s,与开机音同步);不再提前初始化/加载 Launcher ——
     // 旧路径会先闪一两帧应用页再跳首页。抽屉首次进入时才会自建界面。
     boot_splash_run();
