@@ -380,8 +380,6 @@ void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
     bsp_lvgl_unlock();
 }
 
-}  // namespace
-
 void tick(lv_timer_t *) {
     if (!s_screen) return;
     const uint64_t now = esp_timer_get_time();
@@ -417,6 +415,8 @@ void tick(lv_timer_t *) {
     if (s_session.active && now >= s_session.show_deadline_us) set_backlight(false);
     render();
 }
+
+}  // namespace
 
 extern const passport_app_t g_meal_app = {
     .id = APP_ID_MEAL,
