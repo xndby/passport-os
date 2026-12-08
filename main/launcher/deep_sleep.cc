@@ -361,7 +361,15 @@ deep_boot_t deep_sleep_boot(void) {
         return DEEP_BOOT_NONE;
     }
 
-    if (s_state.target_type == SLEEP_TARGET_NONE) return DEEP_BOOT_NONE;
+    if (s_state.target_type == SLEEP_TARGET_NONE) {
+        // 没有计划点却被 timer 叫醒 —— 这不该发生。别启动到桌面:用户可能
+        // 刚刚"关机"了,屏幕自己亮起来会被当成故障(真机 2026-12-08 就是这样)。
+        // 按上一次的意图再睡回去;user_off 时 power_continue_deep_sleep()
+        // 只会挂 GPIO,不会偷偷武装定时器。
+        ESP_LOGW(kTag, "timer wake without a plan point (user_off=%u); sleeping again",
+                 (unsigned)s_state.user_off);
+        return DEEP_BOOT_CONTINUE;
+    }
 
     if (now >= s_state.target_epoch) {
         // 到了计划点 = 一次"里程碑":把连续分段计数清零。这样 kMaxChunkWakes
@@ -468,6 +476,9 @@ void power_enter_deep_sleep(const char *reason, bool timed) {
 
 bool power_continue_deep_sleep(void) {
     if (!state_valid()) return false;
+    // 用户主动关掉的机器:续睡也只能是关机式(只挂 GPIO),绝不重新武装定时器。
+    if (s_state.user_off) enter_sleep("chunk-off", 0, false);
+
     const int64_t now = static_cast<int64_t>(time(nullptr));
 
     // ① 还朝着已存的业务目标:直接算到 target,最后一段会短于上限、精确落点。
