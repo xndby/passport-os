@@ -502,7 +502,9 @@ bool finish_fetch(Session &v) {
 
 void shutdown_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(300));
-    power_off(nullptr);
+    // 本任务只有 2048 B 栈,而关断序列要跑 esp_wifi_stop() + 6 个 BSP 端口
+    // (I2C 事务 / ES8311 寄存器表 / SPI 休眠 / ADC 清理)。交给 input 任务。
+    if (!power_request_off(4)) power_off(nullptr);
 }
 
 void set_sleep(Session &v, uint16_t minutes, bool chapter_end) {

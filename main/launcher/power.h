@@ -25,8 +25,14 @@ void power_off(const char *message) __attribute__((noreturn));
 bool power_battery_tick(void);
 
 // Long OK hold from the button task: 0 released, 1 keep holding, 2 power off;
-// 3 is the empty-battery power off.
+// 3 is the empty-battery power off; 4 is a silent power off (sleep timers).
 void power_hold(uint8_t stage);
+
+// 把"关机"投递给 input 任务(9 KB 栈)执行。给只有 2 KB 栈的定时器任务用:
+// power_enter_deep_sleep() 要跑 esp_wifi_stop() + 6 个 BSP 端口(I2C/SPI/ADC),
+// 在 2 KB 栈上直接调 power_off() 会爆栈。由 main.cc 实现(它拥有按键队列)。
+// 返回 false 表示投递失败(队列忙/未创建),调用方应退回直接调 power_off()。
+bool power_request_off(uint8_t stage);
 
 #ifdef __cplusplus
 }

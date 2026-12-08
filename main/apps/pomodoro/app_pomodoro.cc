@@ -223,6 +223,11 @@ bool pomodoro_control(pomodoro_action_t action, uint8_t phase,
     return true;
 }
 
+bool pomodoro_is_active(void) {
+    // READY(没开始)和 FINISHED(已经结束)都不算"还在跑"。
+    return s_clock.status == POMODORO_RUNNING || s_clock.status == POMODORO_PAUSED;
+}
+
 void pomodoro_service_tick() {
     if (!bsp_lvgl_lock(30)) return;
     const uint64_t now = esp_timer_get_time();

@@ -124,6 +124,9 @@ void power_hold(uint8_t stage) {
             break;
         case 2:
             power_off("已关机\n按住上键 1 秒开机");
+        case 4:
+            // 定时关机(电台/有声书):调用方已经显示过自己的提示,这里不再提示。
+            power_off(nullptr);
         default:
             power_off("电量耗尽，已关机\n充电后按住上键开机");
     }

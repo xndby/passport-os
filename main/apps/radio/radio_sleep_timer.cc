@@ -40,7 +40,8 @@ void shutdown_task(void *) {
         vTaskDelay(pdMS_TO_TICKS(200));
         // Shared power off arms the UP-key wake; without a wake source the
         // device could only be revived by unplugging the battery.
-        power_off(nullptr);
+        // 本任务只有 2048 B 栈:交给 input 任务执行关断序列,投递失败才自己来。
+        if (!power_request_off(4)) power_off(nullptr);
     }
 }
 

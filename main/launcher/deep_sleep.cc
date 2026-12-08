@@ -12,6 +12,7 @@
 #include "launcher/deep_sleep.h"
 
 #include "apps/home/home_clock.h"
+#include "apps/pomodoro/app_pomodoro.h"
 #include "apps/voice/time_sync.h"
 #include "bsp_audio.h"
 #include "bsp_battery.h"
@@ -381,6 +382,7 @@ void deep_sleep_request(void) {
     // 播放直接掐断。background_idle 就是"熄屏且没有流媒体在前台"。
     if (!app_registry_background_idle()) return;
     if (offline_voice_busy()) return;                    // 提醒正在播报
+    if (pomodoro_is_active()) return;                    // 番茄钟在计时,睡下去就没了
     if (!timed_sleep_allowed()) return;
     if (esp_timer_get_time() < kFirstEntryUptimeUs &&
         (!state_valid() || s_state.timer_wake_count == 0)) {
@@ -396,7 +398,10 @@ void deep_sleep_process(void) {
     if (!s_request.exchange(false, std::memory_order_acq_rel)) return;
     if (!timed_sleep_allowed()) return;
     // 置标志到现在最多 1 秒,但这 1 秒里完全可能刚开始播报/开始放音频。
-    if (!app_registry_background_idle() || offline_voice_busy()) return;
+    if (!app_registry_background_idle() || offline_voice_busy() ||
+        pomodoro_is_active()) {
+        return;
+    }
     // 置标志到现在最多 1 秒,但计划点可能刚好在这期间滑进余量窗口。
     // 重新算一次:sleep_sec 为 0 就不睡 —— 否则 power_enter_deep_sleep() 会退化成
     // "只挂 GPIO 的关机式深睡",设备再也不自己醒。
@@ -488,6 +493,8 @@ void deep_sleep_port_selftest(void) {
     // 所以既能验证端口,又能验证"睡下去 → 起来 → 黑匣子还在"。
     ESP_LOGW(kTag, "port self-test: running the 6 deep-sleep ports");
     if (!state_valid()) state_reset();
+    // 与真实入睡一致:先把网络停掉,别让 lwIP 在关断序列里继续发包。
+    esp_wifi_stop();
     // 与真实入睡保持一致:面板 DISPOFF/SLPIN 是 SPI 事务,不能和 LVGL 的
     // DMA 刷屏撞车。
     if (bsp_lvgl_ready()) bsp_lvgl_lock(1000);

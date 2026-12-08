@@ -5,6 +5,7 @@
 #include "apps/voice/time_sync.h"
 #include "apps/home/home_clock.h"
 #include "launcher/deep_sleep.h"
+#include "launcher/time_guard.h"
 #include "launcher/sleep_schedule.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
@@ -106,6 +107,14 @@ static void key_post_wait(const KeyMessage &msg) {
     if (xQueueSend(s_key_queue, &msg, pdMS_TO_TICKS(200)) != pdTRUE) {
         ESP_LOGW(TAG, "key queue busy: dropped btn=%u evt=%u", msg.button, (unsigned)msg.event);
     }
+}
+
+// 由 launcher/power.h 声明。定时器任务(电台/有声书,2 KB 栈)用它把关机交给
+// 本任务执行:关断序列要跑 Wi-Fi 关闭 + 6 个 BSP 端口,小栈上会溢出。
+extern "C" bool power_request_off(uint8_t stage) {
+    if (!s_key_queue) return false;
+    const KeyMessage msg = { kPowerCommand, BTN_EVT_CLICK, stage };
+    return xQueueSend(s_key_queue, &msg, pdMS_TO_TICKS(200)) == pdTRUE;
 }
 
 static int button_from_mv(int millivolts) {
@@ -563,6 +572,10 @@ extern "C" void app_main(void) {
     // switch_to 成功交接时会把 s_pending_target 清成 APP_ID_COUNT,刚登记的
     // 上学提醒请求会被吞掉,设备停在桌面、提醒不响。
     if (initial_target == APP_ID_COUNT && deep_sleep_take_school_hint()) {
+        // 与按键唤醒走同一条补对时路径:睡了一夜早就超过 8 小时,这里会真的
+        // 起一次 SNTP(A4)。它是异步的,时钟不可信时 school_alarm_on_wake()
+        // 会返回 WAIT_CLOCK,由 sys_mon 的 school_alarm_pending_enter() 补判。
+        time_guard_on_wake();
         const school_alarm_wake_t wake = school_alarm_on_wake();
         // 它会自己检查"是不是工作日 / 在不在窗口内",不在就什么都不做。
         if (wake == SCHOOL_ALARM_WAKE_ENTER) initial_target = APP_ID_SCHOOL_ALARM;
