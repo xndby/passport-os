@@ -255,6 +255,12 @@ void render() {
                 set_text(s_caption, "已经开吃");
                 set_readout(elapsed / 60, elapsed % 60);
             }
+            {
+                char next[24];
+                snprintf(next, sizeof(next), "下次提醒 %d 分钟",
+                         (int)s_session.core.next_min % 100);
+                set_text(s_note, next);
+            }
             set_footer("长按确定停止", "");
             set_backlight(true);
             break;
