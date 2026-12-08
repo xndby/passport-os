@@ -43,6 +43,26 @@ void show_notice(const char *text, uint32_t ms) {
     system_overlay_show(text, ms);
 }
 
+// 短按 UP = "碰了一下"：点亮屏幕给一句怎么开机的提示，然后自己熄掉回睡。
+// 这条路径上 BSP 全部没初始化（正常开机要等 app_main 后面的 bsp_display_init），
+// 所以得把显示和 LVGL 临时拉起来，代价约 90 KB 堆 + 300 ms。只有误触才会走到
+// 这里，一次几秒的背光，比"按了完全没反应"清楚得多。
+// 熄屏不在这里做：紧接着的 power_enter_deep_sleep() 会走 bsp_display_prepare_deep_sleep()。
+void show_power_on_hint(void) {
+    if (bsp_display_init() != ESP_OK) {
+        ESP_LOGW(kTag, "power-on hint skipped: display init failed");
+        return;
+    }
+    if (!bsp_lvgl_init()) {
+        ESP_LOGW(kTag, "power-on hint skipped: lvgl init failed");
+        return;
+    }
+    bsp_display_backlight(60);
+    system_overlay_show("按住上键 1 秒开机", 900);
+    // 让 LVGL 任务把这帧刷进 GRAM，再回睡。
+    vTaskDelay(pdMS_TO_TICKS(900));
+}
+
 }  // namespace
 
 void power_boot_check(void) {
@@ -95,11 +115,12 @@ void power_boot_check(void) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     if (released) {
-        // 误触(兜里碰一下):立刻回睡,并**沿用上一次的意图** ——
-        // 上次是定时深睡就保留 06:30 的 RTC 定时器;上次是用户主动关机就
-        // 仍然只挂 GPIO,不能偷偷把机器叫醒。
-        ESP_LOGI(kTag, "Wake key released early (held %lld ms); back to sleep",
+        // 误触(兜里碰一下):先点亮屏幕告诉用户怎么开机,再回睡。
+        ESP_LOGI(kTag, "Wake key released early (held %lld ms); showing hint",
                  (long long)((esp_timer_get_time() - wake_us) / 1000));
+        show_power_on_hint();
+        // 回睡并**沿用上一次的意图** —— 上次是定时深睡就保留 06:30 的 RTC
+        // 定时器;上次是用户主动关机就仍然只挂 GPIO,不能偷偷把机器叫醒。
         power_enter_deep_sleep("bump", deep_sleep_keep_timer_on_bump());
     }
     ESP_LOGI(kTag, "Powered on by UP key (confirmed in %lld ms)",
