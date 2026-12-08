@@ -367,20 +367,32 @@ app_registry_set_screen_timeout(300);mock_now+=11000000;app_registry_tick();
  app_registry_switch_to(APP_ID_XIAOZHI);
  assert(app_registry_active_uses_wifi());
  app_registry_switch_to(APP_ID_LAUNCHER);
- // 暗屏待命:面板熄灭 + LVGL 心跳放慢到 1 s + 交还 PM 锁,亮屏时全部还原。
+ // 暗屏待命:面板熄灭 + 停刷新 + 交还 PM 锁,亮屏时全部还原。
  app_registry_switch_to(APP_ID_MEAL);
- mock_timer.period = 33;
+ mock_timer.paused = false;
  assert(s_display_lock_held.load());
  app_registry_enter_idle_display();
- assert(mock_timer.period == 1000);
+ assert(app_registry_is_display_idle());
+ assert(mock_timer.paused);                  // 停的是刷新,不是 lv_timer_handler
  assert(!s_display_lock_held.load());
  app_registry_enter_idle_display();          // 幂等
- assert(mock_timer.period == 1000);
+ assert(!s_display_lock_held.load());
+ // 暗屏待命也算后台空闲:input 任务该按 500 ms 轮询而不是 100 ms。
+ assert(app_registry_background_idle());
  app_registry_leave_idle_display();
- assert(mock_timer.period == 33);
+ assert(!app_registry_is_display_idle());
+ assert(!mock_timer.paused);
  assert(s_display_lock_held.load());
  app_registry_leave_idle_display();          // 幂等
- assert(mock_timer.period == 33);
+ assert(s_display_lock_held.load());
+ // 'Z' 与暗屏待命的交互:开 'Z' 时锁被留住,关 'Z' 要当场补还 —— 漏掉 idle
+ // 这一支会让 'Z' 在暗屏期完全失效(面板睡着但 s_screen_on 仍是 true)。
+ app_registry_set_pm_hold(true);
+ app_registry_enter_idle_display();
+ assert(s_display_lock_held.load());
+ app_registry_set_pm_hold(false);
+ assert(!s_display_lock_held.load());
+ app_registry_leave_idle_display();
  mock_active=nullptr;for(auto *p:mock_screens)delete p;mock_screens.clear();
  delete s_switch_mutex;delete s_display_awake_lock;
  puts("Registry: pending worker gate, feedback ownership, single click, wake gesture, latest target and screen lifecycle, clean launch PASS");

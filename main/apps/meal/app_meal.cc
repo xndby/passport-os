@@ -37,7 +37,10 @@ constexpr uint64_t kShowTimeUs = MEAL_SHOW_SPLIT_SEC * 1000000ULL;
 constexpr uint64_t kShowTotalUs = MEAL_SHOW_SEC * 1000000ULL;
 constexpr uint64_t kSummaryUs = MEAL_SUMMARY_SEC * 1000000ULL;
 constexpr uint64_t kRecordsUs = MEAL_RECORD_SEC * 1000000ULL;
-constexpr uint32_t kTickMs = 200;
+constexpr uint32_t kTickMs = 200;      // 亮屏时的状态机节拍
+// 暗屏待命时的节拍。refr timer 此时已经 pause,所以 taskLVGL 多久醒一次就由
+// 这个 timer 决定 —— 它才是暗屏期 CPU 唤醒频率的上限。提醒按分钟算,1 s 足够。
+constexpr uint32_t kIdleTickMs = 1000;
 
 enum Phase {
     PHASE_IDLE = 0,   // 没有会话(手动进来还没开始,或已结束)
@@ -59,7 +62,6 @@ struct Session {
 
 Session s_session = {{false, 10, 0}, 0, 0, 0, 0, 0, false};
 bool s_pending_begin;
-bool s_display_on = true;
 uint16_t s_prev_timeout;
 
 lv_obj_t *s_screen;
@@ -92,12 +94,15 @@ bool local_now(int32_t *tod, int *wday) {
 // 原来只调 bsp_display_backlight(),面板仍在扫描、LVGL 200 ms 心跳照跳、
 // PM 锁一直握着 —— 25 分钟的吃饭计时会白烧十几 mAh,比深睡一夜贵几百倍。
 void set_display(bool on) {
-    if (on == s_display_on) return;
-    s_display_on = on;
+    // 状态只认注册表那一份。自己再存一个镜像的话,app_registry_*_idle_display()
+    // 一旦因为拿不到 LVGL 锁而失败,两边就永久失步,后面再也点不亮。
+    if (on == !app_registry_is_display_idle()) return;   // 已经是目标状态
     if (on) {
-        app_registry_leave_idle_display();   // DISPON + 背光 + 恢复心跳 + 拿回锁
+        app_registry_leave_idle_display();   // DISPON + 背光 + 恢复刷新 + 拿回锁
+        if (!app_registry_is_display_idle() && s_timer) lv_timer_set_period(s_timer, kTickMs);
     } else {
-        app_registry_enter_idle_display();   // DISPOFF/SLPIN + 心跳 1 s + 还锁
+        app_registry_enter_idle_display();   // DISPOFF/SLPIN + 停刷新 + 还锁
+        if (app_registry_is_display_idle() && s_timer) lv_timer_set_period(s_timer, kIdleTickMs);
     }
 }
 
@@ -114,7 +119,7 @@ lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, 
 void refresh_battery() {
     // 面板 DISPOFF 期间不刷:刷了看不见,而且每刷一次就是一次 SPI 活动 ——
     // 面板 SPI 会和按键 ADC 分压耦合,可能被读成假按键。点亮后下一次 tick 会补刷。
-    if (!s_display_on) return;
+    if (app_registry_is_display_idle()) return;
     const uint64_t now = esp_timer_get_time();
     if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
     s_battery_updated_us = now;
@@ -232,6 +237,12 @@ void render() {
     int32_t tod = 0;
     const bool clock_ok = local_now(&tod, nullptr);
     if (!clock_ok) {
+        // 暗屏期连 UI 对象都别碰:guard 虽然会挡住 flush,但每秒改一次文本
+        // 只会让 refr timer 反复被唤醒又暂停,纯白做。
+        if (s_session.active && now >= s_session.show_deadline_us) {
+            set_display(false);
+            return;
+        }
         show_screen(s_screen);
         if (s_session.active) {
             const int32_t elapsed = (int32_t)((now - s_session.start_us) / 1000000);
@@ -436,8 +447,13 @@ void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
         begin_session();
     }
     if (s_screen) {
-        // 暗屏期间按任意键先点亮:提醒的"熄屏"只是关背光,系统仍认为屏幕亮着。
-        if (!s_display_on) set_display(true);
+        // 暗屏期间按任意键先点亮,并且把展示窗顺延一整轮 —— 否则紧接着的
+        // render()(PHASE_RUN)和 tick() 仍按旧的 show_deadline_us 判定"该灭了",
+        // 屏幕只闪一下就把 120 ms 的 SLPOUT 白花了。
+        if (s_session.active && app_registry_is_display_idle()) {
+            s_session.show_deadline_us = esp_timer_get_time() + kShowTotalUs;
+        }
+        set_display(true);
         render();
     }
     bsp_lvgl_unlock();

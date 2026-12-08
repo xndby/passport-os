@@ -198,15 +198,6 @@ std::atomic<uint16_t> s_screen_timeout_seconds{60};
 std::atomic<bool> s_pm_hold{false};
 // 应用自己宣布"现在没内容要显示"的暗屏待命状态(见 app_registry_enter_idle_display)。
 std::atomic<bool> s_display_idle{false};
-// LVGL 9 把 lv_timer_t 做成了不透明类型,读不到"当前周期",所以还原值直接取
-// 配置里的默认刷新周期 —— 全工程没有第二处改过它,这就是初始化时的值。
-#ifdef LV_DEF_REFR_PERIOD
-constexpr uint32_t kNormalRefrPeriodMs = LV_DEF_REFR_PERIOD;
-#else
-constexpr uint32_t kNormalRefrPeriodMs = 33;
-#endif
-constexpr uint32_t kIdleRefrPeriodMs = 1000;
-uint32_t s_refr_period_saved;   // 进入待命时的周期,退出时按它还原
 // 这把锁必须 acquire/release 严格成对:esp_pm_lock 内部是按引用计数的,
 // 同一个锁连 acquire 两次只 release 一次,计数永远不回零,芯片就再也不进
 // light sleep。'Z' 诊断开关正好会打破这个配对(熄屏时不还锁,唤醒时却照旧
@@ -267,7 +258,9 @@ void display_refresh_guard(lv_event_t *event) {
         // LVGL's default REFR_REQUEST handler resumes this timer on every
         // invalidation. Pausing it once is insufficient; keep holding until a
         // real target is loaded, including targets built by another task.
-        if (!s_screen_on.load() || s_building_target.load() ||
+        // idle 也要算进来:LVGL 每次 invalidate 都会把 refr timer 重新恢复,
+        // 只 pause 一次挡不住,必须在这条统一守卫里继续按住。
+        if (!s_screen_on.load() || s_display_idle.load() || s_building_target.load() ||
             (s_handoff_screen && lv_screen_active() == s_handoff_screen)) {
             if (auto *timer = lv_display_get_refr_timer(display)) lv_timer_pause(timer);
         }
@@ -824,8 +817,11 @@ bool app_registry_active_uses_wifi(void) {
 }
 
 bool app_registry_background_idle(void) {
-    return !s_screen_on.load(std::memory_order_acquire) &&
-           power_save_level_for(s_active_id.load()) == WifiPowerSaveLevel::LOW_POWER;
+    // 暗屏待命也属于"后台空闲":s_screen_on 仍是 true(按键归应用处理),
+    // 但这时候没有交互需求,input 任务该按 500 ms 轮询而不是 100 ms。
+    const bool no_display = !s_screen_on.load(std::memory_order_acquire) ||
+                            s_display_idle.load(std::memory_order_acquire);
+    return no_display && power_save_level_for(s_active_id.load()) == WifiPowerSaveLevel::LOW_POWER;
 }
 
 // 应用自己宣布"现在没内容要显示":关背光 + 面板 DISPOFF/SLPIN + 放慢 LVGL 心跳
@@ -839,13 +835,12 @@ void app_registry_enter_idle_display(void) {
         bsp_lvgl_unlock();
         return;
     }
-    lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
-    if (refr) {
-        s_refr_period_saved = kNormalRefrPeriodMs;
-        // 降周期而不是暂停:暂停会让 lv_timer_handler 整体停摆,应用自己的状态机
-        // (上学/吃饭的 tick)也跟着停。1 s 对提醒的事件粒度(分钟级)足够。
-        lv_timer_set_period(refr, kIdleRefrPeriodMs);
-    }
+    // pause 而不是改周期:lv_timer_pause(refr) 只停"显示刷新"这一个 timer,
+    // lv_timer_handler() 照样遍历其余 timer —— 应用自己的状态机 tick 不受影响
+    // (系统息屏路径 pause refr 之后,各应用的 timer 也依然在跑)。
+    // 反过来,只调大周期而不暂停:应用 tick 改一次文本就产生脏区,下一帧会被
+    // flush 进已经 DISPOFF/SLPIN 的面板里,既是无效 SPI 又干扰按键 ADC。
+    if (auto *refr = lv_display_get_refr_timer(lv_display_get_default())) lv_timer_pause(refr);
     bsp_display_backlight(0);
     // DISPOFF/SLPIN 这两条 SPI 命令同样会耦合到按键 ADC 上。不抑制的话,
     // 刚熄屏就可能被读成一次假按键,应用立刻又把屏幕点亮,节拍全乱。
@@ -854,8 +849,7 @@ void app_registry_enter_idle_display(void) {
     s_display_idle.store(true, std::memory_order_release);
     display_lock_release(false);  // 'Z' 打开时会拦住,保住串口控制台
     bsp_lvgl_unlock();
-    ESP_LOGI(TAG, "Display idle: panel off, refresh %u->%u ms, pm lock %s",
-             (unsigned)s_refr_period_saved, (unsigned)kIdleRefrPeriodMs,
+    ESP_LOGI(TAG, "Display idle: panel off, refresh paused, pm lock %s",
              s_display_lock_held.load(std::memory_order_acquire) ? "kept" : "released");
 }
 
@@ -863,20 +857,29 @@ void app_registry_leave_idle_display(void) {
     if (!s_display_idle.load(std::memory_order_acquire)) return;
     // 500 ms 超时留给 SLPOUT 的 120 ms 稳定等待,别用 -1 把急路径堵死。
     if (!bsp_lvgl_lock(500)) return;
+    if (!s_display_idle.load(std::memory_order_acquire)) {  // 等锁期间别人已经恢复
+        bsp_lvgl_unlock();
+        return;
+    }
     display_lock_acquire();
     bsp_display_power(true);   // SLPOUT + 120 ms + DISPON
     bsp_display_backlight(100);
-    lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
-    if (refr && s_refr_period_saved) lv_timer_set_period(refr, s_refr_period_saved);
-    s_refr_period_saved = 0;
     s_display_idle.store(false, std::memory_order_release);
+    // 睡眠期间被丢弃的画面补一次,和正常亮屏的做法一致。
+    resume_target_refresh(lv_display_get_default());
+    if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
     bsp_lvgl_unlock();
-    ESP_LOGI(TAG, "Display idle: panel on, refresh period restored");
+    ESP_LOGI(TAG, "Display idle: panel on, refresh resumed");
 }
+
+bool app_registry_is_display_idle(void) { return s_display_idle.load(std::memory_order_acquire); }
 
 void app_registry_set_pm_hold(bool on) {
     s_pm_hold.store(on, std::memory_order_release);
-    const bool screen_off = !s_screen_on.load(std::memory_order_acquire);
+    // 面板真正睡着有两种情形:系统息屏,或应用自己在暗屏待命(idle 时
+    // s_screen_on 故意保持 true)。漏掉后者会让 'Z' 的开与关在这里失效。
+    const bool screen_off = !s_screen_on.load(std::memory_order_acquire) ||
+                            s_display_idle.load(std::memory_order_acquire);
     if (on) {
         // 屏幕已经熄了才开 'Z':那把锁在熄屏时已经还回去了,这里补拿一次。
         // 否则下一次熄屏前芯片就可能进 light sleep,连"确认"的日志都打不出来。

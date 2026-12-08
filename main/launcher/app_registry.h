@@ -60,6 +60,9 @@ void app_registry_enter_idle_display(void);
 // 退出暗屏待命：面板 DISPON（内含 120 ms 稳定等待）+ 背光 + 恢复原心跳周期 + 拿回 PM 锁。
 // 幂等，没进入过时什么也不做。调用方持不持 LVGL 锁都可以（锁可递归）。
 void app_registry_leave_idle_display(void);
+// 当前是否处于暗屏待命。应用用它判断"要不要点亮"，不要自己再存一份镜像状态
+// —— 进入/退出都可能因为拿不到 LVGL 锁而失败，镜像会永久失步。
+bool app_registry_is_display_idle(void);
 // 只有启动器/主屏/番茄/吃饭/设置/上学提醒这些明确不需要网络的页面返回 false，
 // 认不出的 app 一律按"在用网"处理 —— 宁可不关，也别把人家正在关联的连接掐了。
 bool app_registry_active_uses_wifi(void);
