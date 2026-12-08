@@ -236,10 +236,6 @@ bool s_ok_long_triggered = false;
 // 两个任务之间用原子量。
 std::atomic<bool> s_swallow_up_long{false};
 
-void app_registry_swallow_next_up_long(void) {
-    s_swallow_up_long.store(true, std::memory_order_release);
-}
-
 // Keep the last image in the panel while releasing the old LVGL tree. This
 // empty screen exists only to keep LVGL's active pointer valid; never draw it.
 lv_obj_t *s_handoff_screen = nullptr;
@@ -362,6 +358,12 @@ void show_clean_launch_notice(passport_app_id_t id) {
 }
 
 } // namespace
+
+// 必须定义在匿名 namespace 之外:头文件声明的是全局符号,放进匿名 namespace
+// 会变成另一个内部链接函数,宿主测试立刻报 -Wunused-function。
+void app_registry_swallow_next_up_long(void) {
+    s_swallow_up_long.store(true, std::memory_order_release);
+}
 
 void app_registry_set_app_list(const passport_app_t *const *apps, size_t count) {
     if (apps && count) {
