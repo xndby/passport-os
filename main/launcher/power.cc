@@ -12,6 +12,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -59,19 +60,49 @@ void power_boot_check(void) {
     }
 
     if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_GPIO) return;
+
+    // 上一次深睡在 bsp_display_prepare_deep_sleep() 里调过
+    // gpio_deep_sleep_hold_en(),这是**全局**开关:按键脚 GPIO0 也被一起冻在
+    // 深睡那一刻的电平上。真机 2026-12-08 按住 UP 整整 2 s 仍被判"已松开"→
+    // 回睡,根因就是这条。先解除全局 hold,再把唤醒脚恢复成普通输入。
+    // LCD 引脚在 prepare 里已经写过安全电平(背光 LEDC 已 stop、duty=0),
+    // 解除 hold 不会让它们浮空点亮。
+    gpio_deep_sleep_hold_dis();
+    gpio_hold_dis(kWakePin);
     wake_pin_input();
-    // Boot already took ~0.3 s of the hold; ask for another 0.8 s.
-    for (int i = 0; i < 40; ++i) {
+
+    // 判定规则:连续按住 400 ms 就开机,连续读到 60 ms 高才认定"真的松手"。
+    // 旧写法是"800 ms 窗口里任何一次读到高就回睡",两个毛病:
+    //   ① boot 本身已经吃掉 0.3-1.0 s,再等 800 ms,用户得按住 2 s 以上;
+    //   ② 按住时的接触抖动只要抖出一次高电平就当场回睡 —— 越按越像没按。
+    // 400 ms 是防"兜里误触"的下限(boot 时间本身也算在按住时长里),再短就会
+    // 随手碰一下就开机。
+    const int64_t wake_us = esp_timer_get_time();
+    int low_run = 0;
+    int high_run = 0;
+    bool stay_awake = false;
+    for (int i = 0; i < 20; ++i) {          // 最多 400 ms
         if (gpio_get_level(kWakePin)) {
-            // 误触(兜里碰一下):立刻回睡,并**沿用上一次的意图** ——
-            // 上次是定时深睡就保留 06:30 的 RTC 定时器;上次是用户主动关机就
-            // 仍然只挂 GPIO,不能偷偷把机器叫醒。
-            ESP_LOGI(kTag, "Wake key released early; back to sleep");
-            power_enter_deep_sleep("bump", deep_sleep_keep_timer_on_bump());
+            ++high_run;
+            low_run = 0;
+        } else {
+            ++low_run;
+            high_run = 0;
         }
+        if (high_run >= 3) break;           // 连续 60 ms 高 = 真的松手了
+        if (low_run >= 20) { stay_awake = true; break; }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    ESP_LOGI(kTag, "Powered on by UP key");
+    if (!stay_awake) {
+        // 误触(兜里碰一下):立刻回睡,并**沿用上一次的意图** ——
+        // 上次是定时深睡就保留 06:30 的 RTC 定时器;上次是用户主动关机就
+        // 仍然只挂 GPIO,不能偷偷把机器叫醒。
+        ESP_LOGI(kTag, "Wake key released early (held %lld ms); back to sleep",
+                 (long long)((esp_timer_get_time() - wake_us) / 1000));
+        power_enter_deep_sleep("bump", deep_sleep_keep_timer_on_bump());
+    }
+    ESP_LOGI(kTag, "Powered on by UP key (confirmed in %lld ms)",
+             (long long)((esp_timer_get_time() - wake_us) / 1000));
 }
 
 void power_off(const char *message) {
