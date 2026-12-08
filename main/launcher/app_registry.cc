@@ -198,8 +198,15 @@ std::atomic<uint16_t> s_screen_timeout_seconds{60};
 std::atomic<bool> s_pm_hold{false};
 // 应用自己宣布"现在没内容要显示"的暗屏待命状态(见 app_registry_enter_idle_display)。
 std::atomic<bool> s_display_idle{false};
-uint32_t s_refr_period_saved;   // 进入待命前的 LVGL 心跳周期(通常是 33 ms)
+// LVGL 9 把 lv_timer_t 做成了不透明类型,读不到"当前周期",所以还原值直接取
+// 配置里的默认刷新周期 —— 全工程没有第二处改过它,这就是初始化时的值。
+#ifdef LV_DEF_REFR_PERIOD
+constexpr uint32_t kNormalRefrPeriodMs = LV_DEF_REFR_PERIOD;
+#else
+constexpr uint32_t kNormalRefrPeriodMs = 33;
+#endif
 constexpr uint32_t kIdleRefrPeriodMs = 1000;
+uint32_t s_refr_period_saved;   // 进入待命时的周期,退出时按它还原
 // 这把锁必须 acquire/release 严格成对:esp_pm_lock 内部是按引用计数的,
 // 同一个锁连 acquire 两次只 release 一次,计数永远不回零,芯片就再也不进
 // light sleep。'Z' 诊断开关正好会打破这个配对(熄屏时不还锁,唤醒时却照旧
@@ -834,7 +841,7 @@ void app_registry_enter_idle_display(void) {
     }
     lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
     if (refr) {
-        s_refr_period_saved = lv_timer_get_period(refr);
+        s_refr_period_saved = kNormalRefrPeriodMs;
         // 降周期而不是暂停:暂停会让 lv_timer_handler 整体停摆,应用自己的状态机
         // (上学/吃饭的 tick)也跟着停。1 s 对提醒的事件粒度(分钟级)足够。
         lv_timer_set_period(refr, kIdleRefrPeriodMs);

@@ -54,7 +54,6 @@ inline lv_timer_t *lv_display_get_refr_timer(lv_display_t*){return &mock_timer;}
 inline void lv_timer_pause(lv_timer_t *p){p->paused=true;}
 inline void lv_timer_resume(lv_timer_t *p){p->paused=false;}
 inline void lv_timer_ready(lv_timer_t*){}
-inline uint32_t lv_timer_get_period(lv_timer_t *p){return p->period;}
 inline void lv_timer_set_period(lv_timer_t *p,uint32_t v){p->period=v;}
 inline void lv_obj_invalidate(lv_obj_t*){}
 inline int lv_color_hex(int x){return x;}
