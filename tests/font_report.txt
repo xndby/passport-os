@@ -1,0 +1,5 @@
+Total unique CJK chars in main/ string literals: 847
+Font buddy_font_16: 5887 glyphs
+Font ui_font_20: 566 glyphs
+
+Missing in buddy_font_16: 0 characters:

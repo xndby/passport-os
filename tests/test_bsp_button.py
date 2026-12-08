@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = re.sub(r'^#include .*$', '', (ROOT / 'components/bsp/src/bsp_button.c').read_text(), flags=re.M)
 pins = (ROOT / 'components/bsp/include/bsp_pins.h').read_text()
 pin_defines = '\n'.join(re.search(r'^#define[ \t]+' + name + r'[ \t]+[^\n]+', pins, flags=re.M).group(0)
-                        for name in ('BSP_BTN_COUNT', 'BSP_BTN_MV_TABLE')) + '\n'
+                        for name in ('BSP_BTN_COUNT', 'BSP_BTN_MV_TABLE', 'BSP_BTN_GPIO')) + '\n'
 prelude = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -84,6 +84,25 @@ static esp_err_t iot_button_new_adc_device(const button_config_t *bc, const butt
 static esp_err_t iot_button_register_cb(button_handle_t handle, int event, void *args, void (*cb)(void *,void *), void *user) {
     (void)event; (void)args; (void)user; assert(handle && cb); return ESP_OK;
 }
+// ---- 深睡端口依赖(FreeRTOS / GPIO / 按键删除) ----
+#define ESP_ERR_INVALID_STATE -3
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(int ticks) { (void)ticks; }
+static esp_err_t iot_button_delete(button_handle_t handle) { assert(handle); return ESP_OK; }
+static esp_err_t adc_cali_delete_scheme_curve_fitting(adc_cali_handle_t handle) {
+    assert(handle == &calibration); return ESP_OK;
+}
+typedef int gpio_num_t;
+enum { GPIO_MODE_INPUT = 1 };
+enum { GPIO_PULLUP_ONLY = 2 };
+static int gpio_level, gpio_direction_calls, gpio_pull_calls;
+static esp_err_t gpio_set_direction(gpio_num_t pin, int mode) {
+    assert(pin == BSP_BTN_GPIO && mode == GPIO_MODE_INPUT); ++gpio_direction_calls; return ESP_OK;
+}
+static esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode) {
+    assert(pin == BSP_BTN_GPIO && mode == GPIO_PULLUP_ONLY); ++gpio_pull_calls; return ESP_OK;
+}
+static int gpio_get_level(gpio_num_t pin) { assert(pin == BSP_BTN_GPIO); return gpio_level; }
 '''
 checks = r'''
 static void reset(void) {
@@ -128,7 +147,21 @@ int main(void) {
     assert(bsp_button_init(callback, NULL) == ESP_OK);
     assert(callback_devices == 3 && !delete_calls && mock_adc.configured);
     assert(s_cali == NULL && bsp_button_read_mv() == -1 && !read_calls);
-    puts("BSP button: polling ADC setup, shared calibration, callback mode, failure cleanup/retry and glitch window PASS");
+    // 深睡端口:先把读数按死(否则 button_task 正在 adc_oneshot_read 里,
+    // 拆 unit 就是 use-after-free),再放 ADC,最后把脚交回数字输入并回读。
+    reset(); assert(bsp_button_init(NULL, NULL) == ESP_OK);
+    gpio_level = 1; gpio_direction_calls = gpio_pull_calls = 0;
+    assert(bsp_button_prepare_deep_sleep(NULL) == ESP_OK);
+    assert(delete_calls == 1 && s_adc == NULL && s_cali == NULL);
+    assert(s_ignore_until_us == INT64_MAX);
+    assert(gpio_direction_calls == 1 && gpio_pull_calls == 1);
+    assert(bsp_button_read_mv() == -1 && !read_calls);
+    // 再跑一次:ADC 已释放,只做引脚处理,并把电平回读给调用方。
+    int level = 1; gpio_level = 0;
+    assert(bsp_button_prepare_deep_sleep(&level) == ESP_OK && level == 0);
+    gpio_level = 1; level = 0;
+    assert(bsp_button_prepare_deep_sleep(&level) == ESP_OK && level == 1);
+    puts("BSP button: polling ADC setup, shared calibration, callback mode, failure cleanup/retry, glitch window and deep-sleep port PASS");
     return 0;
 }
 '''
