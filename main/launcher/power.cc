@@ -103,6 +103,10 @@ void power_boot_check(void) {
     }
     ESP_LOGI(kTag, "Powered on by UP key (confirmed in %lld ms)",
              (long long)((esp_timer_get_time() - wake_us) / 1000));
+    // 用户此刻多半还压着 UP(习惯按到屏幕亮)。按键驱动初始化后会把这段残留
+    // 按压判成"UP 长按",而首页的 UP 长按是上传/配网 —— 开机直接跳配网页。
+    // 先登记一次"吞掉",松手了也无副作用(那一次长按根本不会来)。
+    if (gpio_get_level(kWakePin) == 0) app_registry_swallow_next_up_long();
 }
 
 void power_off(const char *message) {

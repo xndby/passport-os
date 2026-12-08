@@ -46,6 +46,12 @@ void app_registry_complete_setup(void);
 // 全局按键统一分发（双击 OK 打开小智、长按返回与熄屏唤醒保护）
 void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv);
 
+// 深睡唤醒专用:吞掉紧接着的那一次 UP 长按。
+// 用户按住 UP 开机时,手指往往还压着 2-3 s;按键驱动初始化后会把这段残留
+// 按压判成"UP 长按"(首页的上传/配网手势),开机就直接跳进配网页。
+// 由 power_boot_check() 在"确认开机且键仍按着"时登记一次。
+void app_registry_swallow_next_up_long(void);
+
 // 由系统心跳调用；统一处理跨 App 的息屏，不额外创建常驻任务。
 void app_registry_tick(void);
 void app_registry_set_screen_timeout(uint16_t seconds);
