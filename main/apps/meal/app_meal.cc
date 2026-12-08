@@ -202,12 +202,21 @@ void render() {
     }
     const uint64_t now = esp_timer_get_time();
     int32_t tod = 0;
-    if (!local_now(&tod, nullptr)) {
+    const bool clock_ok = local_now(&tod, nullptr);
+    if (!clock_ok) {
         show_screen(s_screen);
-        set_readout(0, 0);
-        set_text(s_caption, "时间未校准");
-        set_text(s_note, "");
-        set_backlight(true);
+        if (s_session.active) {
+            const int32_t elapsed = (int32_t)((now - s_session.start_us) / 1000000);
+            set_text(s_caption, "已经开吃");
+            set_readout(elapsed / 60, elapsed % 60);
+            set_text(s_note, "长按确定停止");
+            set_backlight(now < s_session.show_deadline_us);
+        } else {
+            set_readout(0, 0);
+            set_text(s_caption, "时间未校准");
+            set_text(s_note, "按确定仍可开始计时");
+            set_backlight(true);
+        }
         refresh_battery();
         return;
     }
@@ -277,21 +286,20 @@ void finish(bool stopped_by_user) {
 void begin_session() {
     if (s_session.active) return;
     int32_t tod = 0;
-    if (!local_now(&tod, nullptr)) {
-        ESP_LOGW(kTag, "cannot start: clock not calibrated");
-        return;
-    }
+    // 计时本身只用单调时间,墙钟只影响"当前时间"显示和记录时间戳,
+    // 所以没校时也允许开始(否则配网页跳进来按确定会毫无反应)。
+    const bool clock_ok = local_now(&tod, nullptr);
     s_session.core = MEAL_STATE_INITIALIZER;
     meal_begin(&s_session.core);
     s_session.start_us = esp_timer_get_time();
-    s_session.start_epoch = home_clock_valid() ? (int64_t)time(nullptr) : 0;
+    s_session.start_epoch = clock_ok ? (int64_t)time(nullptr) : 0;
     s_session.show_deadline_us = s_session.start_us + kShowTotalUs;
     s_session.last_minute = 0;
     s_session.active = true;
     app_registry_set_screen_timeout(0);
     set_backlight(true);
-    ESP_LOGI(kTag, "session begin at %02d:%02d:%02d", (int)(tod / 3600), (int)(tod % 3600 / 60),
-             (int)(tod % 60));
+    ESP_LOGI(kTag, "session begin at %02d:%02d:%02d (clock_ok=%d)", (int)(tod / 3600),
+             (int)(tod % 3600 / 60), (int)(tod % 60), (int)clock_ok);
 }
 
 void start() {
