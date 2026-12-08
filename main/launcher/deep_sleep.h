@@ -27,6 +27,11 @@ deep_boot_t deep_sleep_boot(void);
 // 之后调 —— 那时才能切应用。
 bool deep_sleep_take_school_hint(void);
 
+// 误触唤醒后回睡时,要不要保留 RTC 定时唤醒。
+// 上次是用户主动关机(timed=false)就返回 false —— 不能把用户关掉的机器
+// 偷偷挂上 06:30 的定时唤醒。
+bool deep_sleep_keep_timer_on_bump(void);
+
 // NVS 就绪后调一次,把启动期攒下的审计记录落盘。
 // deep_sleep_boot() 跑在 nvs_flash_init() 之前,不能直接写 Flash。
 void deep_sleep_flush_audit(void);

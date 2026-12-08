@@ -402,7 +402,3 @@ esp_err_t bsp_audio_stop_i2s(void) {
     }
     return first;
 }
-
-// 音频是否还持有 codec 控制接口。深睡模块据此判断"要不要去写 ES8311 寄存器":
-// 从没初始化过(分段续睡)或者已经 deinit 的,都不该去碰 I2C。
-bool bsp_audio_is_active(void) { return s_ctrl != NULL; }

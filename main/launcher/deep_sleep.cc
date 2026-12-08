@@ -32,6 +32,7 @@
 #include "launcher/app_registry.h"
 #include "launcher/deep_audit.h"
 #include "launcher/sleep_schedule.h"
+#include "offline_voice/offline_voice.h"
 #include "nvs.h"
 
 #include <atomic>
@@ -51,8 +52,6 @@ constexpr int64_t kFirstEntryUptimeUs = 180LL * 1000000LL;
 constexpr uint16_t kMaxChunkWakes = 400;
 // 续睡的最小片段:再短就没有意义,而且能让"快到点"时精确落在计划点上。
 constexpr int32_t kChunkMinSec = 5;
-// 处在某个计划点余量窗口里时,用来跨过去的那一小段。
-constexpr int32_t kCrossWindowSec = 60;
 
 constexpr char kNvsNamespace[] = "dsleep";
 constexpr char kNvsKey[] = "audit";
@@ -65,7 +64,7 @@ typedef struct {
     uint8_t  fail_streak;        // 连续"本段漂移异常 / 端口失败"的次数
     uint8_t  fail_bitmap;        // 阶段 B 里哪一步失败(位图),0 = 正常
     uint8_t  target_type;        // sleep_target_t
-    uint8_t  reserved;
+    uint8_t  user_off;           // 1 = 上次是用户主动关机(timed=false)
     int32_t  worst_drift_sec;    // 本次睡眠列车上最差的漂移(带符号,取绝对值最大的那次)
     int64_t  slept_at_epoch;     // 入睡墙钟
     int64_t  chunk_wake_epoch;   // 本段 RTC timer 期望的醒来时刻
@@ -151,14 +150,27 @@ bool timed_sleep_allowed() {
 
 constexpr uint16_t kButtonRanges[BSP_BTN_COUNT][2] = BSP_BTN_MV_TABLE;
 
+// 朝 target 睡一段:不超过单段上限,落地就是 target 本身(±漂移)。
+// 注意不能用 sleep_schedule_plan() 返回的 sleep_sec —— 它减掉了 90 s 余量,
+// 照它睡会在 target-90 s 醒一次、再补睡 90 s,白醒一趟且余量形同虚设。
+int32_t chunk_toward(int64_t now, int64_t target, int32_t max_sec) {
+    int64_t remain = target - now;
+    if (remain <= 0) return 0;
+    if (remain > max_sec) remain = max_sec;
+    if (remain < kChunkMinSec) remain = kChunkMinSec;
+    return static_cast<int32_t>(remain);
+}
+
 bool wake_key_released() {
-    // 按键还在 ADC 手里时,数字电平不可信(恒读 0),只能读电压。
-    // 判据是"UP 有没有按下":只有 UP(0 Ω 到地)能把 GPIO0 拉到数字低电平,
-    // DOWN(≈300 mV)/OK(≈595 mV)虽然也在数字低阈值以下,但都高于 UP 的窗口。
-    // 读不到(未初始化/抑制窗)就当已松开。
+    // 判据必须是"三个键全部松开",不是"UP 没按着"。
+    // 三键共用一路 ADC:UP 0 mV / DOWN ≈300 mV / OK ≈595 mV,而 GPIO0 的数字
+    // 低阈值约 0.8 V —— **DOWN 和 OK 按着时 `gpio_get_level()` 同样是 0**。
+    // 只要还有一个键没松,armed 的低电平唤醒条件在入睡瞬间就成立,设备会立刻
+    // 醒过来(长按 OK 关机 → 立刻重启 → 被当成"兜里误触"再睡一次)。
+    // 松开态是上拉到 3300 mV,所以 >= 1000 mV 才算真的没人碰。
     const int mv = bsp_button_read_mv();
-    if (mv < 0) return true;
-    return mv > kButtonRanges[BSP_BTN_UP][1];
+    if (mv < 0) return true;   // 读不到(未初始化/抑制窗):交给阶段 B 的数字回读兜底
+    return mv >= kButtonRanges[BSP_BTN_COUNT - 1][1];
 }
 
 // ---------------------------------------------------------------- 入睡
@@ -180,12 +192,15 @@ bool wake_key_released() {
     // ---------------- 阶段 A:可回滚 ----------------
     // ① 按键检查必须在停 Wi-Fi / 写黑匣子之前:一旦因为"键还按着"取消入睡,
     //    网络已经断了、状态块也已经被写脏,下次醒来会读到一份不属于它的记录。
+    // 等三个键全部松开再武装低电平唤醒。长按 OK 关机时用户通常在看"已关机"
+    // 提示,1.8 s 之后松手,3 s 的窗口够用。
     for (int waited = 0; !wake_key_released(); waited += 20) {
-        if (waited >= 2000) {
-            // UP 一直按着:睡下去会立刻被低电平叫醒。这里不能"返回"——
-            // 调用方是 noreturn 契约,只能重启回正常界面。
-            ESP_LOGW(kTag, "%s: UP still held after 2 s; restarting instead", reason);
-            esp_restart();
+        if (waited >= 3000) {
+            // 还在按:睡下去会被自己的低电平立刻叫醒,然后 power_boot_check()
+            // 看到"键一直按着"就当成正常开机。这里**不重启** —— 重启比"没关成机"
+            // 更糟(用户会以为设备坏了),而且重启还会再走一遍开机流程。
+            ESP_LOGW(kTag, "%s: key still held after 3 s; sleeping anyway", reason);
+            break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -193,6 +208,9 @@ bool wake_key_released() {
     const int64_t now = static_cast<int64_t>(time(nullptr));
     s_state.slept_at_epoch = now;
     s_state.chunk_wake_epoch = sleep_sec > 0 ? now + sleep_sec : 0;
+    // 记下这次是"定时深睡"还是"用户主动关机":误触唤醒回睡时必须沿用同一个
+    // 意图,不能把用户关掉的机器偷偷挂上 06:30 的定时唤醒。
+    s_state.user_off = timed ? 0 : 1;
 
     // ② 关 Wi-Fi。已经关了就忽略错误。
     esp_wifi_stop();
@@ -289,9 +307,12 @@ deep_boot_t deep_sleep_boot(void) {
     }
     const int32_t drift = static_cast<int32_t>(now - s_state.chunk_wake_epoch);
     if (s_state.timer_wake_count < 0xFFFF) s_state.timer_wake_count++;
-    if (drift > s_state.worst_drift_sec || -drift > s_state.worst_drift_sec) {
-        s_state.worst_drift_sec = drift;
-    }
+    // 必须比绝对值:上一版写成 `drift > worst || -drift > worst`,worst 为 -5
+    // 时下一段 +1 也会满足条件,把 -5 覆盖成 +1,最差值就丢了。
+    const int32_t drift_mag = drift < 0 ? -drift : drift;
+    const int32_t worst_mag = s_state.worst_drift_sec < 0
+                                  ? -s_state.worst_drift_sec : s_state.worst_drift_sec;
+    if (drift_mag > worst_mag) s_state.worst_drift_sec = drift;
     s_state.fail_streak = deep_audit_next_fail_streak(s_state.fail_streak, drift, 0);
     ESP_LOGI(kTag, "timer wake #%u drift=%+ld s streak=%u target=%u",
              static_cast<unsigned>(s_state.timer_wake_count), static_cast<long>(drift),
@@ -315,6 +336,10 @@ deep_boot_t deep_sleep_boot(void) {
     if (s_state.target_type == SLEEP_TARGET_NONE) return DEEP_BOOT_NONE;
 
     if (now >= s_state.target_epoch) {
+        // 到了计划点 = 一次"里程碑":把连续分段计数清零。这样 kMaxChunkWakes
+        // 量的是"连续多少段没到达任何计划点",才真的能抓到打转;否则正常待机
+        // 一天 96 段,四天就把上限顶了。
+        s_state.timer_wake_count = 0;
         if (s_state.target_type == SLEEP_TARGET_SCHOOL) {
             // ADR-008:工作日 06:30-07:15 是唯一允许定时唤醒自动亮屏的例外。
             queue_record(DEEP_WAKE_TIMER, s_state.chunk_wake_epoch, now, drift, 0);
@@ -322,10 +347,15 @@ deep_boot_t deep_sleep_boot(void) {
             return DEEP_BOOT_WOKE_TARGET;
         }
         // 其他计划点只决定"睡到什么时候",到点不亮屏、不进 UI(ADR-008)。
-        // 交给 power_continue_deep_sleep() 跨过余量窗口后重新排程。
+        // 交给 power_continue_deep_sleep() 重新排到下一个计划点继续睡。
         return DEEP_BOOT_CONTINUE;
     }
     return DEEP_BOOT_CONTINUE;
+}
+
+bool deep_sleep_keep_timer_on_bump(void) {
+    // 上次是用户主动关机 → 误触回睡也必须保持"关机式"(只挂 GPIO)。
+    return state_valid() && !s_state.user_off;
 }
 
 bool deep_sleep_take_school_hint(void) {
@@ -347,6 +377,10 @@ void deep_sleep_request(void) {
     if (s_in_sleep.load(std::memory_order_acquire)) return;
     if (app_registry_screen_is_on()) return;             // 亮着不睡
     if (!app_registry_screen_off_for(300)) return;       // 熄屏满 5 分钟
+    // 前台可能正在听书/电台/小智:屏幕熄了但音频还在跑,睡下去等于把人家的
+    // 播放直接掐断。background_idle 就是"熄屏且没有流媒体在前台"。
+    if (!app_registry_background_idle()) return;
+    if (offline_voice_busy()) return;                    // 提醒正在播报
     if (!timed_sleep_allowed()) return;
     if (esp_timer_get_time() < kFirstEntryUptimeUs &&
         (!state_valid() || s_state.timer_wake_count == 0)) {
@@ -361,6 +395,8 @@ void deep_sleep_request(void) {
 void deep_sleep_process(void) {
     if (!s_request.exchange(false, std::memory_order_acq_rel)) return;
     if (!timed_sleep_allowed()) return;
+    // 置标志到现在最多 1 秒,但这 1 秒里完全可能刚开始播报/开始放音频。
+    if (!app_registry_background_idle() || offline_voice_busy()) return;
     // 置标志到现在最多 1 秒,但计划点可能刚好在这期间滑进余量窗口。
     // 重新算一次:sleep_sec 为 0 就不睡 —— 否则 power_enter_deep_sleep() 会退化成
     // "只挂 GPIO 的关机式深睡",设备再也不自己醒。
@@ -375,9 +411,10 @@ void power_enter_deep_sleep(const char *reason, bool timed) {
 
     int32_t sleep_sec = 0;
     if (timed) {
-        const sleep_plan_t plan = sleep_schedule_plan(static_cast<int64_t>(time(nullptr)),
-                                                      time_sync_tz_offset_sec(), 0);
-        if (plan.sleep_sec <= 0) {
+        const int64_t now = static_cast<int64_t>(time(nullptr));
+        const sleep_plan_t plan = sleep_schedule_plan(now, time_sync_tz_offset_sec(), 0);
+        sleep_sec = chunk_toward(now, plan.wake_epoch, SLEEP_SCHEDULE_CHUNK_MAX);
+        if (plan.target == SLEEP_TARGET_NONE || sleep_sec <= 0) {
             // 没有可睡的计划点:退化成只挂 GPIO 的关机式深睡(不会自己醒)。
             // 宁可不动,也不要睡到天荒地老。
             ESP_LOGW(kTag, "%s: no plan point, falling back to GPIO-only", reason);
@@ -385,7 +422,6 @@ void power_enter_deep_sleep(const char *reason, bool timed) {
         } else {
             s_state.target_epoch = plan.wake_epoch;
             s_state.target_type = static_cast<uint8_t>(plan.target);
-            sleep_sec = plan.sleep_sec;
         }
     }
     if (!timed) {
@@ -402,26 +438,20 @@ bool power_continue_deep_sleep(void) {
     if (!state_valid()) return false;
     const int64_t now = static_cast<int64_t>(time(nullptr));
 
+    // ① 还朝着已存的业务目标:直接算到 target,最后一段会短于上限、精确落点。
     int32_t sleep_sec = 0;
-    if (s_state.target_type != SLEEP_TARGET_NONE && s_state.target_epoch > now) {
-        // 分段:朝已存的业务目标睡。最后一段会短于 CHUNK_MAX,精确落在目标上。
-        int64_t remain = s_state.target_epoch - now;
-        if (remain > SLEEP_SCHEDULE_CHUNK_MAX) remain = SLEEP_SCHEDULE_CHUNK_MAX;
-        sleep_sec = static_cast<int32_t>(remain);
-        if (sleep_sec < kChunkMinSec) sleep_sec = kChunkMinSec;
-    } else {
+    if (s_state.target_type != SLEEP_TARGET_NONE) {
+        sleep_sec = chunk_toward(now, s_state.target_epoch, SLEEP_SCHEDULE_CHUNK_MAX);
+    }
+    // ② 目标已经过了(或本来就没有):重新排程。非上学目标到点只静默记账,
+    //    不亮屏、不进 UI(ADR-008),这里顺手换到下一个计划点。
+    if (sleep_sec <= 0) {
         const sleep_plan_t plan = sleep_schedule_plan(now, time_sync_tz_offset_sec(), 0);
-        if (plan.sleep_sec > 0) {
-            s_state.target_epoch = plan.wake_epoch;
-            s_state.target_type = static_cast<uint8_t>(plan.target);
-            sleep_sec = plan.sleep_sec;
-        } else if (s_state.target_type != SLEEP_TARGET_NONE) {
-            // 正处在某个计划点的 90 s 余量窗口里(刚睡过它)。非上学目标不亮屏
-            // (ADR-008),再睡一小段跨过去,下一次重排就会指向下一个计划点。
-            sleep_sec = kCrossWindowSec;
-        } else {
-            return false;
-        }
+        if (plan.target == SLEEP_TARGET_NONE) return false;
+        s_state.target_epoch = plan.wake_epoch;
+        s_state.target_type = static_cast<uint8_t>(plan.target);
+        sleep_sec = chunk_toward(now, plan.wake_epoch, SLEEP_SCHEDULE_CHUNK_MAX);
+        if (sleep_sec <= 0) return false;
     }
     enter_sleep("chunk", sleep_sec, true);
 }
@@ -458,6 +488,9 @@ void deep_sleep_port_selftest(void) {
     // 所以既能验证端口,又能验证"睡下去 → 起来 → 黑匣子还在"。
     ESP_LOGW(kTag, "port self-test: running the 6 deep-sleep ports");
     if (!state_valid()) state_reset();
+    // 与真实入睡保持一致:面板 DISPOFF/SLPIN 是 SPI 事务,不能和 LVGL 的
+    // DMA 刷屏撞车。
+    if (bsp_lvgl_ready()) bsp_lvgl_lock(1000);
     uint8_t bitmap = 0;
     if (bsp_battery_sleep() != ESP_OK) bitmap |= 1u << 0;
     if (bsp_audio_sleep() != ESP_OK) bitmap |= 1u << 1;
@@ -469,10 +502,12 @@ void deep_sleep_port_selftest(void) {
     // level == 0 不算失败:DOWN/OK 按下时数字电平同样是 0(见 enter_sleep 的注释)。
     ESP_LOGW(kTag, "port self-test: wake pin level=%d", level);
     s_state.fail_bitmap = bitmap;
-    // 自己写一条审计:bitmap 为 0 时 deep_sleep_boot() 没有东西可消费,
-    // 不记的话回来插上线就看不到"自检跑过、全 OK"。
-    queue_record(DEEP_WAKE_RESTART, 0, static_cast<int64_t>(time(nullptr)), 0, bitmap);
-    deep_sleep_flush_audit();
+    // 只在成功时自写一条:失败的那条由 deep_sleep_boot() 消费位图时写,
+    // 两边都写会变成"一次自检两条记录",还把正常测试算进 fail_streak。
+    if (bitmap == 0) {
+        queue_record(DEEP_WAKE_RESTART, 0, static_cast<int64_t>(time(nullptr)), 0, 0);
+        deep_sleep_flush_audit();
+    }
     ESP_LOGW(kTag, "port self-test done, bitmap=0x%02x -> restart", bitmap);
     esp_restart();
 }

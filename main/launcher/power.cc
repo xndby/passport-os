@@ -63,10 +63,11 @@ void power_boot_check(void) {
     // Boot already took ~0.3 s of the hold; ask for another 0.8 s.
     for (int i = 0; i < 40; ++i) {
         if (gpio_get_level(kWakePin)) {
-            // 误触(兜里碰一下):立刻回睡。timed=true —— 不能只挂 GPIO,
-            // 否则当晚 06:30 的 RTC 定时唤醒就丢了。
+            // 误触(兜里碰一下):立刻回睡,并**沿用上一次的意图** ——
+            // 上次是定时深睡就保留 06:30 的 RTC 定时器;上次是用户主动关机就
+            // 仍然只挂 GPIO,不能偷偷把机器叫醒。
             ESP_LOGI(kTag, "Wake key released early; back to sleep");
-            power_enter_deep_sleep("bump", true);
+            power_enter_deep_sleep("bump", deep_sleep_keep_timer_on_bump());
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }

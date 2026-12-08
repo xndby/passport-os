@@ -272,7 +272,12 @@ esp_err_t bsp_battery_sleep(void) {
     if (!s_dev) return ESP_OK;   // 芯片没初始化,没什么可关的
 
     // 与 10 秒轮询互斥:正读一半被改成睡眠态会读到矛盾的 SOC。
-    const bool locked = s_poll_lock && xSemaphoreTake(s_poll_lock, pdMS_TO_TICKS(200)) == pdTRUE;
+    // 拿不到锁就直接失败(阶段 B 会重启并降级)—— 硬闯会和 sys_mon 的
+    // bsp_battery_poll() 并发写同一条 I2C 总线。
+    if (!s_poll_lock || xSemaphoreTake(s_poll_lock, pdMS_TO_TICKS(200)) != pdTRUE) {
+        ESP_LOGW(TAG, "电量计正被轮询占用,放弃休眠");
+        return ESP_ERR_TIMEOUT;
+    }
     esp_err_t result = ESP_FAIL;
     for (int attempt = 1; attempt <= 2; attempt++) {
         uint8_t config = 0;
@@ -292,7 +297,7 @@ esp_err_t bsp_battery_sleep(void) {
         ESP_LOGW(TAG, "CW2017 休眠失败 attempt=%d (CONFIG=0x%02X)", attempt, actual);
     }
     if (result != ESP_OK) ESP_LOGE(TAG, "CW2017 连续两次未能进入休眠");
-    if (locked) xSemaphoreGive(s_poll_lock);
+    xSemaphoreGive(s_poll_lock);
     return result;
 }
 

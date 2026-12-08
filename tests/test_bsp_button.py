@@ -94,13 +94,13 @@ static esp_err_t adc_cali_delete_scheme_curve_fitting(adc_cali_handle_t handle) 
 }
 typedef int gpio_num_t;
 enum { GPIO_MODE_INPUT = 1 };
-enum { GPIO_PULLUP_ONLY = 2 };
+enum { GPIO_PULLUP_ONLY = 2, GPIO_FLOATING = 3 };
 static int gpio_level, gpio_direction_calls, gpio_pull_calls;
 static esp_err_t gpio_set_direction(gpio_num_t pin, int mode) {
     assert(pin == BSP_BTN_GPIO && mode == GPIO_MODE_INPUT); ++gpio_direction_calls; return ESP_OK;
 }
 static esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode) {
-    assert(pin == BSP_BTN_GPIO && mode == GPIO_PULLUP_ONLY); ++gpio_pull_calls; return ESP_OK;
+    assert(pin == BSP_BTN_GPIO && mode == GPIO_FLOATING); ++gpio_pull_calls; return ESP_OK;
 }
 static int gpio_get_level(gpio_num_t pin) { assert(pin == BSP_BTN_GPIO); return gpio_level; }
 '''

@@ -196,8 +196,10 @@ esp_err_t bsp_button_prepare_deep_sleep(int *level) {
     // ④ 交回数字输入 + 上拉。ADC 单元占着这脚时数字电平恒读 0,不交回就
     //    武装低电平唤醒 = 每秒醒一次(官方踩坑记录里的周期性重启)。
     const gpio_num_t pin = (gpio_num_t)BSP_BTN_GPIO;
+    // 上拉用板上的 10k 外部电阻,内部上下拉一律关掉 —— 与 bsp_pins.h 里
+    // "不能改用内部上拉"的约定一致(内部 45k 精度差,还会多一条漏电通路)。
     esp_err_t e = gpio_set_direction(pin, GPIO_MODE_INPUT);
-    if (e == ESP_OK) e = gpio_set_pull_mode(pin, GPIO_PULLUP_ONLY);
+    if (e == ESP_OK) e = gpio_set_pull_mode(pin, GPIO_FLOATING);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "按键脚 GPIO%d 切回数字输入失败: %s", (int)pin, esp_err_to_name(e));
         return first == ESP_OK ? e : first;

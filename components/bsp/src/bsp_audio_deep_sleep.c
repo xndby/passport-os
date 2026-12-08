@@ -91,23 +91,31 @@ static esp_err_t force_sleep(i2c_master_dev_handle_t dev) {
 }
 
 esp_err_t bsp_audio_sleep(void) {
-    // 音频从没初始化(开机几十毫秒就续睡的分段路径)或已经 deinit:
-    // 前者没什么可关,后者 codec 已经在 deinit 里 suspend 过了。
-    if (!bsp_audio_is_active()) return ESP_OK;
+    // 判据是"I2C 总线在不在",不是"音频有没有初始化过"。
+    // 冷开机后一直没播过音(熄屏 5 分钟就进深睡)时 s_ctrl 是 NULL,但 ES8311
+    // 上电默认并没有挂起 —— 用 bsp_audio_is_active() 挡掉就等于整段 force sleep
+    // 白写,待机电流仍是 mA 级。分段续睡那条路径 bsp_i2c_init() 还没跑,
+    // bsp_i2c_bus() 为 NULL,才是真正"没什么可关"的情形。
+    i2c_master_bus_handle_t bus = bsp_i2c_bus();
+    if (!bus) return ESP_OK;
     if (s_sleeping) return s_sleep_result;
+
+    // 先拿音频控制锁并关掉 s_dev:codec 的 close() 会写一套较弱的 suspend,
+    // 必须在 force sleep 之前跑完;锁留在手里,后台音频线程就写不进寄存器了。
+    bsp_audio_prepare_sleep();
 
     esp_err_t first = bsp_audio_stop_i2s();
 
-    i2c_master_bus_handle_t bus = bsp_i2c_bus();
-    if (!bus) {
-        ESP_LOGE(TAG, "I2C 总线不存在,无法让 ES8311 入睡");
+    // ES8311 不在板上(焊接/供电问题)时 probe 会 NACK。这时候"没东西可关",
+    // 不能当成失败 —— 否则每次入睡都记一次错,三次就把定时深睡永久降级了。
+    if (i2c_master_probe(bus, BSP_I2C_ES8311_ADDR, 50) != ESP_OK) {
+        ESP_LOGW(TAG, "ES8311 无应答,跳过强制休眠");
         s_sleeping = true;
-        s_sleep_result = ESP_FAIL;
-        return s_sleep_result;
+        s_sleep_result = first;
+        return first;
     }
 
-    // 自己开一个设备句柄,不依赖 codec 抽象层:它的 close() 在 PCM 从没打开过时
-    // 会跳过 suspend。两个句柄指向同一个 7 位地址是允许的,用完立刻摘掉。
+    // 自己开一个设备句柄,不依赖 codec 抽象层。
     const i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = BSP_I2C_ES8311_ADDR,

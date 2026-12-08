@@ -539,14 +539,6 @@ extern "C" void app_main(void) {
     // 开机就把语音库探一次:分区没烧录/魔数不符要立刻在日志里看到,
     // 而不是等到第一次播报才发现"没声音"。
     ESP_LOGI(TAG, "Offline voice bank: %s", offline_voice_available() ? "ready" : "unavailable");
-    // 定时深睡把我叫醒且已到 06:30(ADR-008 的唯一例外):走与按键唤醒相同的
-    // 判定入口 —— 它会自己检查"是不是工作日 / 在不在窗口内",不在就什么都不做。
-    if (deep_sleep_take_school_hint()) {
-        const school_alarm_wake_t wake = school_alarm_on_wake();
-        if (wake == SCHOOL_ALARM_WAKE_ENTER) app_registry_request_switch(APP_ID_SCHOOL_ALARM);
-        // WAIT_CLOCK:对时结果由 sys_mon 的 school_alarm_pending_enter() 补判。
-        ESP_LOGI(TAG, "Timer wake -> school alarm path, result=%d", (int)wake);
-    }
     // 磷光开机动画(~0.9s,与开机音同步);不再提前初始化/加载 Launcher ——
     // 旧路径会先闪一两帧应用页再跳首页。抽屉首次进入时才会自建界面。
     boot_splash_run();
@@ -563,19 +555,34 @@ extern "C" void app_main(void) {
 
     // 为整理堆而软重启时(见 app_registry 的 clean launch),直接进入目标应用,
     // 不先构建首页,也不播开机音:否则又会在新堆上留下首页与音频的碎片。
-    const passport_app_id_t clean_target = app_registry_take_clean_launch();
+    passport_app_id_t initial_target = app_registry_take_clean_launch();
     timers_restore_after_restart();
+
+    // 定时深睡把我叫醒且已到 06:30(ADR-008 的唯一例外)。必须在这里并入
+    // "首屏目标"决策,不能先 request_switch() 再 switch_to(APP_ID_HOME) ——
+    // switch_to 成功交接时会把 s_pending_target 清成 APP_ID_COUNT,刚登记的
+    // 上学提醒请求会被吞掉,设备停在桌面、提醒不响。
+    if (initial_target == APP_ID_COUNT && deep_sleep_take_school_hint()) {
+        const school_alarm_wake_t wake = school_alarm_on_wake();
+        // 它会自己检查"是不是工作日 / 在不在窗口内",不在就什么都不做。
+        if (wake == SCHOOL_ALARM_WAKE_ENTER) initial_target = APP_ID_SCHOOL_ALARM;
+        // WAIT_CLOCK:对时结果由 sys_mon 的 school_alarm_pending_enter() 补判。
+        ESP_LOGI(TAG, "Timer wake -> school alarm path, result=%d", (int)wake);
+    }
+
     bool chime = true;
-    if (!SsidManager::GetInstance().GetSsidList().empty()) {
+    if (initial_target != APP_ID_COUNT) {
+        // 整理堆后的 clean launch、或定时唤醒进上学提醒:直接进目标应用,
+        // 不先构建首页,也不播开机音(它会和提醒播报抢 codec)。
+        ESP_LOGI(TAG, "Direct launch into app %d", (int)initial_target);
+        chime = false;
+        app_registry_switch_to(initial_target);
+    } else if (!SsidManager::GetInstance().GetSsidList().empty()) {
         // 2026-12-07 定制:Wi-Fi 按需。开机不再自动拉起 Station —— 只有进入
         // 小智/听书、或唤醒后发现超过 8h 未对时,才由对应模块主动 StartStation,
         // 用完立即 StopStation。待机电流因此不再被 lwIP 常驻拖高。
         ESP_LOGI(TAG, "Stored Wi-Fi found; station stays down until an app needs it");
-        if (clean_target != APP_ID_COUNT) {
-            ESP_LOGI(TAG, "Clean launch into app %d", (int)clean_target);
-            chime = false;
-        }
-        app_registry_switch_to(clean_target != APP_ID_COUNT ? clean_target : APP_ID_HOME);
+        app_registry_switch_to(APP_ID_HOME);
     } else {
         ESP_LOGI(TAG, "First boot: starting phone setup");
         wifi_setup_require_initial();
