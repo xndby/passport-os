@@ -18,13 +18,17 @@ config PASSPORT_SNTP_SERVER
 
 config PASSPORT_TIMED_SLEEP
     bool "Timed deep sleep (RTC timer wake for the 06:30 school alarm)"
-    default n
+    default y
     help
         When enabled the device may enter deep sleep on its own and wake from
         the RTC timer at the next schedule point (workday 06:30 only for UI;
-        meal points are silent bookkeeping). Default is n on purpose: the
-        first three bring-up steps (BSP ports, port self-test, fixed 60 s
-        sleep) are verified with this off, and turning it back off is the
-        only rollback needed. See firmware/deep-sleep-impl-plan.md.
+        meal points are silent bookkeeping).
+
+        Default is y since 2026-12-08: bring-up is done (6 BSP ports, port
+        self-test, timed self-test all verified on hardware) and the product
+        needs the standby power. Set it back to n to disable self-sleep
+        entirely — that is the only rollback; manual long-press power off
+        still goes through the same deep-sleep path either way.
+        See firmware/deep-sleep-impl-plan.md.
 
 endmenu
