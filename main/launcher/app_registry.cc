@@ -199,21 +199,29 @@ std::atomic<bool> s_pm_hold{false};
 // 这把锁必须 acquire/release 严格成对:esp_pm_lock 内部是按引用计数的,
 // 同一个锁连 acquire 两次只 release 一次,计数永远不回零,芯片就再也不进
 // light sleep。'Z' 诊断开关正好会打破这个配对(熄屏时不还锁,唤醒时却照旧
-// 再 acquire),所以用一个状态位把两端钉死。只在持 LVGL 锁的路径上改。
-bool s_display_lock_held = false;
+// 再 acquire),所以用一个状态位把两端钉死。
+//
+// 状态位本身也得原子:息屏/亮屏在 app_registry_tick()(sys_mon 任务)里跑,
+// 关 'Z' 在串口命令(input 任务)里跑,两者会并发碰它。用 atomic 的
+// test-and-set 而不是临界区:esp_pm_lock_acquire/release 各自线程安全、内部
+// 还会拿锁,不能塞进临界区;而 exchange 的返回值正好能表达"这次是我抢到的",
+// 单核上也不必为此关中断。
+std::atomic<bool> s_display_lock_held{false};
 
 void display_lock_acquire(void) {
-    if (!s_display_awake_lock || s_display_lock_held) return;
-    esp_pm_lock_acquire(s_display_awake_lock);
-    s_display_lock_held = true;
+    if (!s_display_awake_lock) return;
+    if (!s_display_lock_held.exchange(true, std::memory_order_acq_rel)) {
+        esp_pm_lock_acquire(s_display_awake_lock);
+    }
 }
 
 // force=true 用于"关掉 'Z' 且屏幕已经熄了"这种必须立刻把锁还回去的场合。
 void display_lock_release(bool force) {
-    if (!s_display_awake_lock || !s_display_lock_held) return;
+    if (!s_display_awake_lock) return;
     if (!force && s_pm_hold.load(std::memory_order_acquire)) return;
-    esp_pm_lock_release(s_display_awake_lock);
-    s_display_lock_held = false;
+    if (s_display_lock_held.exchange(false, std::memory_order_acq_rel)) {
+        esp_pm_lock_release(s_display_awake_lock);
+    }
 }
 
 // 长按 OK 强制返回标志
@@ -783,6 +791,23 @@ uint16_t app_registry_get_screen_timeout(void) {
 }
 
 bool app_registry_screen_is_on(void) { return s_screen_on.load(std::memory_order_acquire); }
+
+bool app_registry_active_uses_wifi(void) {
+    // 白名单反着写:只列出"确定不需要网络"的页面,其余一律当成在用网。
+    // 后台对时最怕的不是少对一次,而是把用户正在关联/DHCP 的连接掐掉 ——
+    // 那种情况下 IsConnected() 还是 false,靠它判断会误判成"没人用"。
+    switch (s_active_id.load(std::memory_order_acquire)) {
+        case APP_ID_LAUNCHER:
+        case APP_ID_HOME:
+        case APP_ID_POMODORO:
+        case APP_ID_MEAL:
+        case APP_ID_SETTINGS:
+        case APP_ID_SCHOOL_ALARM:
+            return false;
+        default:
+            return true;
+    }
+}
 
 bool app_registry_background_idle(void) {
     return !s_screen_on.load(std::memory_order_acquire) &&

@@ -51,6 +51,10 @@ void app_registry_tick(void);
 void app_registry_set_screen_timeout(uint16_t seconds);
 uint16_t app_registry_get_screen_timeout(void);
 bool app_registry_screen_is_on(void);
+// 前台应用是否正在（或即将）占用 Wi-Fi。后台对时用它决定"能不能碰连接"：
+// 只有启动器/主屏/番茄/吃饭/设置/上学提醒这些明确不需要网络的页面返回 false，
+// 认不出的 app 一律按"在用网"处理 —— 宁可不关，也别把人家正在关联的连接掐了。
+bool app_registry_active_uses_wifi(void);
 // Screen off and the foreground app is not streaming (radio/music/voice/Xiaozhi/
 // Muse): background polling may slow down without anyone noticing.
 bool app_registry_background_idle(void);

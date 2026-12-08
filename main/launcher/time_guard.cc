@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "launcher/app_registry.h"
 #include "wifi_manager.h"
 
 #include <atomic>
@@ -39,12 +40,17 @@ bool stale() {
 bool do_refresh(int wait_ms) {
     if (!stale()) return true;
 
+    // 前台正在用网(或正在关联/DHCP,此时 IsConnected() 还是 false)就让路:
+    // 这种情况下即便只调 StopStation() 也会把那次连接打断。少对一次时的代价
+    // 只是 RTC 多漂几十秒,掐掉用户正在用的网是实打实的功能故障。
+    if (app_registry_active_uses_wifi()) {
+        ESP_LOGI(kTag, "refresh skipped: foreground app owns the network");
+        return false;
+    }
+
     auto &wifi = WifiManager::GetInstance();
     const int64_t before = home_clock_last_sync();
-    // 已经在线 = 还有别的持有者(小智对话、听书、电台正在用)。这时只借它的
-    // 连接跑一次 SNTP,绝不能 StopStation —— 否则 8 小时对时一触发,前台正在
-    // 进行的语音对话就被静默断网了。只有"为了对时自己拉起来的连接"才由
-    // 自己关掉。
+    // 已经在线 = 还有别的持有者。这时只借它的连接跑一次 SNTP,不关它。
     const bool owned = !wifi.IsConnected();
     if (owned) wifi.StartStation();
 
@@ -61,7 +67,8 @@ bool do_refresh(int wait_ms) {
     }
 
     home_clock_stop();
-    if (owned) wifi.StopStation();
+    // 这 15 秒里用户可能已经切进小智/听书并开始连网:关之前再查一次。
+    if (owned && !app_registry_active_uses_wifi()) wifi.StopStation();
     ESP_LOGI(kTag, "refresh %s after %d ms (last_sync=%lld, wifi %s)", ok ? "ok" : "timeout",
              waited, (long long)home_clock_last_sync(), owned ? "owned" : "borrowed");
     return ok;

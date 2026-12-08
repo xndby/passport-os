@@ -358,6 +358,15 @@ app_registry_set_screen_timeout(300);mock_now+=11000000;app_registry_tick();
  assert(school_alarm_wake_calls==steady_wake&&app_registry_get_active()==APP_ID_SCHOOL_ALARM);
  school_alarm_auto_enter=false;
  }
+ // 后台对时的 Wi-Fi 白名单:只有明确不需要网络的页面才允许 time_guard 动连接,
+ // 认不出的 app 一律按"在用网"处理(宁可少对一次,也别掐掉正在关联的连接)。
+ app_registry_switch_to(APP_ID_LAUNCHER);
+ assert(!app_registry_active_uses_wifi());
+ app_registry_switch_to(APP_ID_SCHOOL_ALARM);
+ assert(!app_registry_active_uses_wifi());
+ app_registry_switch_to(APP_ID_XIAOZHI);
+ assert(app_registry_active_uses_wifi());
+ app_registry_switch_to(APP_ID_LAUNCHER);
  mock_active=nullptr;for(auto *p:mock_screens)delete p;mock_screens.clear();
  delete s_switch_mutex;delete s_display_awake_lock;
  puts("Registry: pending worker gate, feedback ownership, single click, wake gesture, latest target and screen lifecycle, clean launch PASS");

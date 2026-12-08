@@ -154,7 +154,10 @@ void build_records_screen() {
     // 每次进来都重建:记录条数和内容都会变,缓存旧树会让"同一次进应用里第二次
     // 吃饭"看到的还是上一轮那份列表。重建成本只有十个 label,不值得为它做失效跟踪。
     if (s_records_screen) {
-        if (s_active_screen == s_records_screen) s_active_screen = nullptr;
+        // LVGL 9 里删除"正在显示"的 screen 是未定义行为:先切回主屏再删。
+        // 现在的调用点都是从总结页(s_screen)切过来,但别把这个前提藏在调用方。
+        if (s_screen && lv_screen_active() == s_records_screen) lv_screen_load(s_screen);
+        s_active_screen = nullptr;
         lv_obj_delete(s_records_screen);
         s_records_screen = nullptr;
     }
@@ -373,6 +376,8 @@ void stop() {
         s_timer = nullptr;
     }
     if (s_records_screen) {
+        // 同上:删之前先确保它不是 active screen。
+        if (s_screen && lv_screen_active() == s_records_screen) lv_screen_load(s_screen);
         lv_obj_delete(s_records_screen);
         s_records_screen = nullptr;
     }
@@ -381,8 +386,10 @@ void stop() {
         s_screen = nullptr;
     }
     s_caption = s_readout = s_note = nullptr;
+    s_footer_primary = s_footer_secondary = nullptr;
     s_active_screen = nullptr;
     s_battery = {};
+    s_records_battery = {};
     s_session.active = false;
     // 必须一起清:render() 用 "!active && phase_deadline_us" 判断"还在总结页",
     // 留着旧值会让二次进入时的首帧直接跳过重绘,15 秒后被硬切到记录页。
