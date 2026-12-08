@@ -283,13 +283,13 @@ bool wake_key_released() {
 // -------------------------------------------------------------------- 公开 API
 
 deep_boot_t deep_sleep_boot(void) {
-    const int cause = static_cast<int>(esp_sleep_get_wakeup_cause());
-    const int reset = static_cast<int>(esp_reset_reason());
+    const int boot_cause = static_cast<int>(esp_sleep_get_wakeup_cause());
+    const int boot_reset = static_cast<int>(esp_reset_reason());
     if (state_valid()) {
-        s_state.last_cause = static_cast<uint8_t>(cause);
-        s_state.last_reset = static_cast<uint8_t>(reset);
+        s_state.last_cause = static_cast<uint8_t>(boot_cause);
+        s_state.last_reset = static_cast<uint8_t>(boot_reset);
     }
-    ESP_LOGW(kTag, "boot: cause=%d reset=%d magic=%s", cause, reset,
+    ESP_LOGW(kTag, "boot: cause=%d reset=%d magic=%s", boot_cause, boot_reset,
              state_valid() ? "ok" : "bad");
 
     if (!state_valid()) {
