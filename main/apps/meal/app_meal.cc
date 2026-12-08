@@ -66,11 +66,13 @@ lv_obj_t *s_screen;
 lv_obj_t *s_caption;
 lv_obj_t *s_readout;
 lv_obj_t *s_note;
-lv_obj_t *s_footer;
+lv_obj_t *s_footer_primary;    // 第一行提示(按状态变化)
+lv_obj_t *s_footer_secondary;  // 第二行提示
 lv_obj_t *s_records_screen;
 lv_obj_t *s_active_screen;
 lv_timer_t *s_timer;
 ui_pixel_battery_t s_battery{};
+ui_pixel_battery_t s_records_battery{};
 uint64_t s_battery_updated_us;
 
 void begin_session();
@@ -155,7 +157,9 @@ void build_records_screen() {
     lv_obj_t *top = ui_pixel_top_bar(s_records_screen);
     lv_obj_t *title = ui_pixel_label(top, "吃饭记录", &buddy_font_16, UI_TEXT);
     lv_obj_align(title, LV_ALIGN_LEFT_MID, 42, 0);
-    ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT, &lv_font_montserrat_14);
+    s_records_battery = ui_pixel_battery_create(top, UI_STATUS_BATTERY_X, 6, UI_TEXT,
+                                               &lv_font_montserrat_14);
+    ui_pixel_battery_set(&s_records_battery, bsp_battery_soc());
 
     meal_record_t recs[MEAL_RECORD_MAX];
     const int n = meal_records_load(recs, MEAL_RECORD_MAX);
@@ -166,7 +170,7 @@ void build_records_screen() {
         make_label(s_records_screen, "还没有记录", &buddy_font_16, UI_TEXT_DIM, 130, 24);
     }
     for (int i = 0; i < n; ++i) {
-        char date[24] = "--";
+        char date[24] = "--/--";
         char clock[24] = "--:--";
         if (recs[i].start_epoch > 1700000000LL) {
             time_t t = (time_t)recs[i].start_epoch + (time_t)time_sync_tz_offset_sec();
@@ -185,6 +189,11 @@ void build_records_screen() {
         lv_obj_set_style_text_align(row, LV_TEXT_ALIGN_LEFT, 0);
     }
     ui_pixel_footer(s_records_screen, "", "长按确定退出", &buddy_font_16);
+}
+
+void set_footer(const char *primary, const char *secondary) {
+    if (s_footer_primary) ui_pixel_label_set_text(s_footer_primary, primary ? primary : "");
+    if (s_footer_secondary) ui_pixel_label_set_text(s_footer_secondary, secondary ? secondary : "");
 }
 
 void show_screen(lv_obj_t *screen) {
@@ -209,12 +218,16 @@ void render() {
             const int32_t elapsed = (int32_t)((now - s_session.start_us) / 1000000);
             set_text(s_caption, "已经开吃");
             set_readout(elapsed / 60, elapsed % 60);
-            set_text(s_note, "长按确定停止");
+            char next[24];
+            snprintf(next, sizeof(next), "下次提醒 %d 分钟", (int)s_session.core.next_min % 100);
+            set_text(s_note, next);
+            set_footer("长按确定停止", "");
             set_backlight(now < s_session.show_deadline_us);
         } else {
             set_readout(0, 0);
             set_text(s_caption, "时间未校准");
-            set_text(s_note, "按确定仍可开始计时");
+            set_text(s_note, "");
+            set_footer("按确定开始", "长按确定退出");
             set_backlight(true);
         }
         refresh_battery();
@@ -227,7 +240,8 @@ void render() {
             show_screen(s_screen);
             set_text(s_caption, "吃饭计时");
             set_readout((int)(tod / 3600) % 24, (int)(tod / 60) % 60);
-            set_text(s_note, "长按确定开始/停止");
+            set_text(s_note, "");
+            set_footer("按确定开始", "长按确定退出");
             set_backlight(true);
             break;
         case PHASE_SHOW: {
@@ -241,7 +255,7 @@ void render() {
                 set_text(s_caption, "已经开吃");
                 set_readout(elapsed / 60, elapsed % 60);
             }
-            set_text(s_note, "长按确定停止");
+            set_footer("长按确定停止", "");
             set_backlight(true);
             break;
         }
@@ -274,11 +288,13 @@ void finish(bool stopped_by_user) {
     if (s_screen) {
         s_session.phase_deadline_us = esp_timer_get_time() + kSummaryUs;
         show_screen(s_screen);
-        char text[32];
-        snprintf(text, sizeof(text), "%d 分钟", (int)minutes);
+        // 48px 读数只有数字和冒号,单位必须放 16px 的两行里,否则会画成方块。
+        char text[16];
+        snprintf(text, sizeof(text), "%d", (int)minutes);
         set_text(s_caption, stopped_by_user ? "已停止" : "到点收工");
         set_text(s_readout, text);
-        set_text(s_note, "马上显示最近记录");
+        set_text(s_note, stopped_by_user ? "分钟" : "分钟（到点）");
+        set_footer("长按确定退出", "");
         set_backlight(true);
     }
 }
@@ -320,8 +336,8 @@ void start() {
     s_caption = make_label(s_screen, "吃饭计时", &buddy_font_16, UI_TEXT_DIM, 72, 24);
     s_readout = make_label(s_screen, "00:00", &pomodoro_digits_48, UI_TEXT, 108, 62);
     s_note = make_label(s_screen, "", &buddy_font_16, UI_TEXT_DIM, 196, 22);
-    s_footer = ui_pixel_footer(s_screen, "", "长按确定停止", &buddy_font_16);
-    (void)s_footer;
+    s_footer_primary = ui_pixel_footer(s_screen, "按确定开始", "", &buddy_font_16);
+    s_footer_secondary = lv_obj_get_child(s_screen, lv_obj_get_index(s_footer_primary) + 1);
     s_active_screen = nullptr;
 
     if (s_pending_begin) {
