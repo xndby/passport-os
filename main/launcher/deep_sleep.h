@@ -57,4 +57,6 @@ bool power_continue_deep_sleep(void);
 // 'Y':清掉 fail_streak 与审计环(手动恢复)。
 void deep_sleep_log_state(void);
 void deep_sleep_port_selftest(void) __attribute__((noreturn));
+// 串口 'n':真睡 N 秒再自己醒,用来验"能不能睡着 / 能不能自己醒 / 漂多少"。
+void deep_sleep_timed_selftest(uint32_t seconds) __attribute__((noreturn));
 void deep_sleep_clear_faults(void);

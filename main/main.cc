@@ -364,6 +364,7 @@ static void handle_serial_command(int c) {
     // 深睡诊断:'i' 打印闸门与审计环,'y' 跑一遍 6 个端口再重启,'Y' 清故障。
     if (c == 'i') { deep_sleep_log_state(); return; }
     if (c == 'y') { deep_sleep_port_selftest(); return; }
+    if (c == 'n') { deep_sleep_timed_selftest(5); return; }
     if (c == 'Y') { deep_sleep_clear_faults(); return; }
     if (c == 'q') {
         if (!home_clock_valid()) {

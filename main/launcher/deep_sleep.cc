@@ -66,6 +66,10 @@ typedef struct {
     uint8_t  fail_bitmap;        // 阶段 B 里哪一步失败(位图),0 = 正常
     uint8_t  target_type;        // sleep_target_t
     uint8_t  user_off;           // 1 = 上次是用户主动关机(timed=false)
+    // 诊断:上一次唤醒的真实原因与复位原因。真机出问题时 USB 早断了,只能靠
+    // 这两个值回来复盘 —— "以为是 GPIO 唤醒,其实是 TIMER" 这种必须能看见。
+    uint8_t  last_cause;
+    uint8_t  last_reset;
     int32_t  worst_drift_sec;    // 本次睡眠列车上最差的漂移(带符号,取绝对值最大的那次)
     int64_t  slept_at_epoch;     // 入睡墙钟
     int64_t  chunk_wake_epoch;   // 本段 RTC timer 期望的醒来时刻
@@ -250,10 +254,24 @@ bool wake_key_released() {
                  (int)GPIO_NUM_0);
     }
 
+    // 唤醒源必须检查返回值:武装失败就等于"没有唤醒源",睡下去只能拔电。
+    // 上一版直接忽略返回值,真机出问题时只能靠猜。
+    esp_err_t arm = ESP_OK;
     if (timed && sleep_sec > 0) {
-        esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(sleep_sec) * 1000000ULL);
+        arm = esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(sleep_sec) * 1000000ULL);
+        if (arm != ESP_OK) ESP_LOGE(kTag, "arm timer wakeup failed: %s", esp_err_to_name(arm));
     }
-    esp_deep_sleep_enable_gpio_wakeup(1ULL << kWakePin, ESP_GPIO_WAKEUP_GPIO_LOW);
+    esp_err_t arm_gpio = esp_deep_sleep_enable_gpio_wakeup(1ULL << kWakePin,
+                                                           ESP_GPIO_WAKEUP_GPIO_LOW);
+    if (arm_gpio != ESP_OK) {
+        ESP_LOGE(kTag, "arm gpio wakeup failed: %s", esp_err_to_name(arm_gpio));
+        if (arm == ESP_OK) arm = arm_gpio;
+    }
+    if (arm != ESP_OK) commit_failed(7, arm);
+
+    // 入睡前最后一刻的电平:低电平唤醒条件下,这里为 0 就等于"立刻醒"。
+    ESP_LOGW(kTag, "entering sleep: gpio%d level=%d sleep=%d s timer=%d",
+             (int)kWakePin, gpio_get_level(kWakePin), sleep_sec, timed ? 1 : 0);
 
     s_in_sleep.store(true);
     esp_deep_sleep_start();   // 不返回
@@ -265,6 +283,15 @@ bool wake_key_released() {
 // -------------------------------------------------------------------- 公开 API
 
 deep_boot_t deep_sleep_boot(void) {
+    const int cause = static_cast<int>(esp_sleep_get_wakeup_cause());
+    const int reset = static_cast<int>(esp_reset_reason());
+    if (state_valid()) {
+        s_state.last_cause = static_cast<uint8_t>(cause);
+        s_state.last_reset = static_cast<uint8_t>(reset);
+    }
+    ESP_LOGW(kTag, "boot: cause=%d reset=%d magic=%s", cause, reset,
+             state_valid() ? "ok" : "bad");
+
     if (!state_valid()) {
         // 上电:RTC_NOINIT 内容无意义。也可能上次是关机式深睡后拔了电。
         state_reset();
@@ -462,6 +489,10 @@ bool power_continue_deep_sleep(void) {
 }
 
 void deep_sleep_log_state(void) {
+    ESP_LOGI(kTag, "last wake: cause=%u reset=%u user_off=%u chunk=%lld target=%lld type=%u",
+             (unsigned)s_state.last_cause, (unsigned)s_state.last_reset,
+             (unsigned)s_state.user_off, (long long)s_state.chunk_wake_epoch,
+             (long long)s_state.target_epoch, (unsigned)s_state.target_type);
     ESP_LOGI(kTag, "enabled=%d usb=%d clock=%d state=%d streak=%u wakes=%u worst_drift=%ld",
              timed_sleep_enabled() ? 1 : 0, usb_host_attached() ? 1 : 0,
              home_clock_valid() ? 1 : 0, state_valid() ? 1 : 0,
@@ -485,6 +516,17 @@ void deep_sleep_log_state(void) {
                  static_cast<int>(plan.target), static_cast<long long>(plan.wake_epoch),
                  static_cast<int>(plan.sleep_sec));
     }
+}
+
+void deep_sleep_timed_selftest(uint32_t seconds) {
+    // 只验"能不能真的睡着、到点能不能自己醒、RTC 漂多少"。不碰计划点,
+    // 醒来自动回到正常启动(串口看 cause=TIMER 与 drift)。
+    if (!state_valid()) state_reset();
+    s_state.target_type = SLEEP_TARGET_NONE;
+    s_state.target_epoch = 0;
+    s_state.user_off = 0;
+    ESP_LOGW(kTag, "timed self-test: sleeping %u s", (unsigned)seconds);
+    enter_sleep("timed-test", static_cast<int32_t>(seconds), true);
 }
 
 void deep_sleep_port_selftest(void) {
