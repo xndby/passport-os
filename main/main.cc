@@ -336,9 +336,11 @@ static void handle_serial_command(int c) {
     if (c == 'Z') {
         static bool hold = false;
         hold = !hold;
-        app_registry_set_pm_hold(hold);
+        // 先打日志再改状态:关 'Z' 且面板熄着时会当场把 PM 锁还回去,芯片
+        // 可能立刻进 light sleep,反过来的顺序就看不到这行确认了。
         ESP_LOGI(TAG, "[SerialCmd] pm hold %s (light sleep %s)",
                  hold ? "on" : "off", hold ? "blocked" : "allowed");
+        app_registry_set_pm_hold(hold);
         return;
     }
     // 诊断:打印"下一次该醒的时刻"。执行层还没上线(见 firmware/deep-sleep-design.md),

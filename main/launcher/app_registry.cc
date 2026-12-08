@@ -816,9 +816,16 @@ bool app_registry_background_idle(void) {
 
 void app_registry_set_pm_hold(bool on) {
     s_pm_hold.store(on, std::memory_order_release);
-    // 关掉诊断开关时面板可能正熄着:那把被故意留住的锁要当场补还,
-    // 否则芯片永远停在 light sleep 之外(表现为"关了 'Z' 也不省电")。
-    if (!on && !s_screen_on.load(std::memory_order_acquire)) display_lock_release(true);
+    const bool screen_off = !s_screen_on.load(std::memory_order_acquire);
+    if (on) {
+        // 屏幕已经熄了才开 'Z':那把锁在熄屏时已经还回去了,这里补拿一次。
+        // 否则下一次熄屏前芯片就可能进 light sleep,连"确认"的日志都打不出来。
+        if (screen_off) display_lock_acquire();
+    } else if (screen_off) {
+        // 反过来:关 'Z' 时面板正熄着,那把被故意留住的锁要当场补还,
+        // 否则芯片会一直停在 light sleep 之外(表现为"关了 'Z' 也不省电")。
+        display_lock_release(true);
+    }
 }
 
 void app_registry_log_display_state(void) {
