@@ -289,6 +289,9 @@ static void handle_serial_command(int c) {
     if (c == 'N') { app_registry_switch_to(APP_ID_NETEASE); return; }
     // 上学提醒没有启动器卡片(B4),验收/排障需要一条直达入口。
     if (c == 'S') { app_registry_switch_to(APP_ID_SCHOOL_ALARM); return; }
+    // 吃饭计时:卡片在启动器里要按好几下才能选中,验收直接给一条直达入口。
+    // 进去是待命页,再发一次 'o'(确定)才开始计时。
+    if (c == 'e') { app_registry_switch_to(APP_ID_MEAL); return; }
     // 离线语音自检:不依赖 6:30-7:15 窗口,直接播"现在是七点十五分",
     // 用来确认 voice 分区可映射、ADPCM 解码与喇叭通路正常。
     if (c == 'V') {
