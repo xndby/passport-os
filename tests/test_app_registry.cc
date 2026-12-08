@@ -367,6 +367,20 @@ app_registry_set_screen_timeout(300);mock_now+=11000000;app_registry_tick();
  app_registry_switch_to(APP_ID_XIAOZHI);
  assert(app_registry_active_uses_wifi());
  app_registry_switch_to(APP_ID_LAUNCHER);
+ // 暗屏待命:面板熄灭 + LVGL 心跳放慢到 1 s + 交还 PM 锁,亮屏时全部还原。
+ app_registry_switch_to(APP_ID_MEAL);
+ mock_timer.period = 33;
+ assert(s_display_lock_held.load());
+ app_registry_enter_idle_display();
+ assert(mock_timer.period == 1000);
+ assert(!s_display_lock_held.load());
+ app_registry_enter_idle_display();          // 幂等
+ assert(mock_timer.period == 1000);
+ app_registry_leave_idle_display();
+ assert(mock_timer.period == 33);
+ assert(s_display_lock_held.load());
+ app_registry_leave_idle_display();          // 幂等
+ assert(mock_timer.period == 33);
  mock_active=nullptr;for(auto *p:mock_screens)delete p;mock_screens.clear();
  delete s_switch_mutex;delete s_display_awake_lock;
  puts("Registry: pending worker gate, feedback ownership, single click, wake gesture, latest target and screen lifecycle, clean launch PASS");

@@ -59,7 +59,7 @@ struct Session {
 
 Session s_session = {{false, 10, 0}, 0, 0, 0, 0, 0, false};
 bool s_pending_begin;
-bool s_backlight_on = true;
+bool s_display_on = true;
 uint16_t s_prev_timeout;
 
 lv_obj_t *s_screen;
@@ -88,10 +88,17 @@ bool local_now(int32_t *tod, int *wday) {
     return true;
 }
 
-void set_backlight(bool on) {
-    if (on == s_backlight_on) return;
-    s_backlight_on = on;
-    bsp_display_backlight(on ? 100 : 0);
+// 统一入口:亮/灭都要连带处理面板、LVGL 心跳和 PM 锁。
+// 原来只调 bsp_display_backlight(),面板仍在扫描、LVGL 200 ms 心跳照跳、
+// PM 锁一直握着 —— 25 分钟的吃饭计时会白烧十几 mAh,比深睡一夜贵几百倍。
+void set_display(bool on) {
+    if (on == s_display_on) return;
+    s_display_on = on;
+    if (on) {
+        app_registry_leave_idle_display();   // DISPON + 背光 + 恢复心跳 + 拿回锁
+    } else {
+        app_registry_enter_idle_display();   // DISPOFF/SLPIN + 心跳 1 s + 还锁
+    }
 }
 
 lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color,
@@ -105,6 +112,9 @@ lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, 
 }
 
 void refresh_battery() {
+    // 面板 DISPOFF 期间不刷:刷了看不见,而且每刷一次就是一次 SPI 活动 ——
+    // 面板 SPI 会和按键 ADC 分压耦合,可能被读成假按键。点亮后下一次 tick 会补刷。
+    if (!s_display_on) return;
     const uint64_t now = esp_timer_get_time();
     if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
     s_battery_updated_us = now;
@@ -231,13 +241,13 @@ void render() {
             snprintf(next, sizeof(next), "下次提醒 %d 分钟", (int)s_session.core.next_min % 100);
             set_text(s_note, next);
             set_footer("长按确定停止", "");
-            set_backlight(now < s_session.show_deadline_us);
+            set_display(now < s_session.show_deadline_us);
         } else {
             set_readout(0, 0);
             set_text(s_caption, "时间未校准");
             set_text(s_note, "");
             set_footer("按确定开始", "长按确定退出");
-            set_backlight(true);
+            set_display(true);
         }
         refresh_battery();
         return;
@@ -251,7 +261,7 @@ void render() {
             set_readout((int)(tod / 3600) % 24, (int)(tod / 60) % 60);
             set_text(s_note, "");
             set_footer("按确定开始", "长按确定退出");
-            set_backlight(true);
+            set_display(true);
             break;
         case PHASE_SHOW: {
             show_screen(s_screen);
@@ -271,11 +281,11 @@ void render() {
                 set_text(s_note, next);
             }
             set_footer("长按确定停止", "");
-            set_backlight(true);
+            set_display(true);
             break;
         }
         case PHASE_RUN:
-            set_backlight(false);
+            set_display(false);
             break;
         default:
             break;
@@ -310,7 +320,7 @@ void finish(bool stopped_by_user) {
         set_text(s_readout, text);
         set_text(s_note, stopped_by_user ? "分钟" : "分钟（到点）");
         set_footer("长按确定退出", "");
-        set_backlight(true);
+        set_display(true);
     }
 }
 
@@ -328,7 +338,7 @@ void begin_session() {
     s_session.last_minute = 0;
     s_session.active = true;
     app_registry_set_screen_timeout(0);
-    set_backlight(true);
+    set_display(true);
     ESP_LOGI(kTag, "session begin at %02d:%02d:%02d (clock_ok=%d)", (int)(tod / 3600),
              (int)(tod % 3600 / 60), (int)(tod % 60), (int)clock_ok);
 }
@@ -371,6 +381,9 @@ void start() {
 void stop() {
     if (!bsp_lvgl_lock(-1)) return;
     offline_voice_stop();
+    // 先点亮再把界面拆掉:如果停在暗屏待命里,面板是 DISPOFF 的,这时候删
+    // screen 产生的 flush 会写进一块睡着的面板。顺序反过来只是多花 120 ms。
+    set_display(true);
     if (s_timer) {
         lv_timer_delete(s_timer);
         s_timer = nullptr;
@@ -398,7 +411,6 @@ void stop() {
     s_pending_begin = false;
     // 会话中把息屏权扣成 0(自己控制亮灭),退出时还给系统。
     app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
-    set_backlight(true);
     ESP_LOGI(kTag, "stopped; heap=%u", (unsigned)esp_get_free_heap_size());
     bsp_lvgl_unlock();
 }
@@ -425,7 +437,7 @@ void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
     }
     if (s_screen) {
         // 暗屏期间按任意键先点亮:提醒的"熄屏"只是关背光,系统仍认为屏幕亮着。
-        if (!s_backlight_on) set_backlight(true);
+        if (!s_display_on) set_display(true);
         render();
     }
     bsp_lvgl_unlock();
@@ -457,13 +469,13 @@ void tick(lv_timer_t *) {
             } else {
                 s_session.phase_deadline_us = 0;
                 show_screen(s_screen);
-                set_backlight(true);
+                set_display(true);
             }
         }
     }
 
     // 展示窗结束就熄灯,省电;记录页到时也熄灯。
-    if (s_session.active && now >= s_session.show_deadline_us) set_backlight(false);
+    if (s_session.active && now >= s_session.show_deadline_us) set_display(false);
     render();
 }
 

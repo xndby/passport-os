@@ -27,6 +27,7 @@ inline bool bsp_lvgl_lock(int){return mock_display_lock;}
 inline void bsp_lvgl_unlock(){}
 inline void bsp_display_power(bool){}
 inline void bsp_display_backlight(int){}
+inline void bsp_button_suppress_panel_glitch(){}
 using esp_pm_lock_handle_t=int*;
 inline int esp_pm_lock_create(int,int,const char*,esp_pm_lock_handle_t *p){*p=new int(0);return 0;}
 inline void esp_pm_lock_acquire(esp_pm_lock_handle_t p){++*p;}
@@ -35,7 +36,7 @@ enum class WifiPowerSaveLevel{LOW_POWER,BALANCED};
 class WifiManager{public: static WifiManager& GetInstance(){static WifiManager w;return w;}
  void SetPowerSaveLevel(WifiPowerSaveLevel){} };
 struct lv_obj_t{};
-struct lv_timer_t{bool paused=false;};
+struct lv_timer_t{bool paused=false;uint32_t period=33;};
 struct lv_display_t{};
 struct lv_event_t{int code;lv_display_t *target;};
 inline lv_display_t mock_display;
@@ -53,6 +54,8 @@ inline lv_timer_t *lv_display_get_refr_timer(lv_display_t*){return &mock_timer;}
 inline void lv_timer_pause(lv_timer_t *p){p->paused=true;}
 inline void lv_timer_resume(lv_timer_t *p){p->paused=false;}
 inline void lv_timer_ready(lv_timer_t*){}
+inline uint32_t lv_timer_get_period(lv_timer_t *p){return p->period;}
+inline void lv_timer_set_period(lv_timer_t *p,uint32_t v){p->period=v;}
 inline void lv_obj_invalidate(lv_obj_t*){}
 inline int lv_color_hex(int x){return x;}
 inline void lv_obj_set_style_bg_color(lv_obj_t*,int,int){}

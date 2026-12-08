@@ -51,7 +51,15 @@ void app_registry_tick(void);
 void app_registry_set_screen_timeout(uint16_t seconds);
 uint16_t app_registry_get_screen_timeout(void);
 bool app_registry_screen_is_on(void);
-// 前台应用是否正在（或即将）占用 Wi-Fi。后台对时用它决定"能不能碰连接"：
+// 前台应用进入"暗屏待命"：背光 0 + 面板 DISPOFF/SLPIN + LVGL 心跳放慢到 1 s +
+// 交还 PM 锁。这样两次提醒之间的空档里芯片能进 light sleep（原来只关背光，
+// 面板仍在上电扫描、CPU 全速、LVGL 100~200 ms 心跳空转，实测白烧十几 mA）。
+// 保持逻辑屏幕"亮着"，所以按键仍由应用自己处理，不会走注册表的唤醒/切换分支。
+// 'Z' 打开时不还锁（串口验收需要控制台）。只对前台应用有效；切走时注册表会强制恢复。
+void app_registry_enter_idle_display(void);
+// 退出暗屏待命：面板 DISPON（内含 120 ms 稳定等待）+ 背光 + 恢复原心跳周期 + 拿回 PM 锁。
+// 幂等，没进入过时什么也不做。调用方持不持 LVGL 锁都可以（锁可递归）。
+void app_registry_leave_idle_display(void);
 // 只有启动器/主屏/番茄/吃饭/设置/上学提醒这些明确不需要网络的页面返回 false，
 // 认不出的 app 一律按"在用网"处理 —— 宁可不关，也别把人家正在关联的连接掐了。
 bool app_registry_active_uses_wifi(void);
