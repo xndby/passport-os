@@ -20,6 +20,11 @@ i2c_master_bus_handle_t bsp_i2c_bus(void);
 // 直接在正式总线上扫,不要另开临时总线 —— 原因见 bsp_i2c.c 中 bsp_i2c_scan() 的注释。
 esp_err_t bsp_i2c_scan(void);
 
+// 深睡端口:把 SDA/SCL 切成高阻输入并关掉内部上下拉。悬空会漏电。
+// 必须在 battery/audio 两个 I2C 设备都写完寄存器之后调用 —— 一旦交回,
+// 后面就再也写不进去了。
+esp_err_t bsp_i2c_prepare_deep_sleep(void);
+
 #ifdef __cplusplus
 }
 #endif

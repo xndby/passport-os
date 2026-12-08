@@ -16,4 +16,15 @@ config PASSPORT_SNTP_SERVER
         Used by the home clock. Point this at a LAN NTP server to avoid
         public time servers; local value lives in the git-ignored sdkconfig.
 
+config PASSPORT_TIMED_SLEEP
+    bool "Timed deep sleep (RTC timer wake for the 06:30 school alarm)"
+    default n
+    help
+        When enabled the device may enter deep sleep on its own and wake from
+        the RTC timer at the next schedule point (workday 06:30 only for UI;
+        meal points are silent bookkeeping). Default is n on purpose: the
+        first three bring-up steps (BSP ports, port self-test, fixed 60 s
+        sleep) are verified with this off, and turning it back off is the
+        only rollback needed. See firmware/deep-sleep-impl-plan.md.
+
 endmenu

@@ -2,15 +2,18 @@
 // 移植自 trae_card/components/platform/platform_esp32/src/audio_es8311.c
 #include "bsp_audio.h"
 #include "bsp_audio_volume.h"
+#include "bsp_es8311_sleep_check.h"
 #include "bsp_i2c.h"
 #include "bsp_pins.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "es8311_codec.h"
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include <stdatomic.h>
 
 static const char *TAG = "bsp_audio";
@@ -271,6 +274,155 @@ void bsp_audio_prepare_sleep(void) {
     control_lock();
     if (s_dev) esp_codec_dev_close(s_dev);
     s_opened = false;
+}
+
+// ---------------------------------------------------------------------------
+// 深睡端口
+//
+// 这里最大的坑:esp_codec_dev_close() 在"PCM 从没打开过"时会直接跳过 suspend,
+// codec 保持工作态(mA 级)。所以必须绕过 codec 抽象层,直接写 ES8311 寄存器,
+// 并逐条回读校验。写序列照抄官方 s_es8311_sleep_sequence,不能凭 datasheet 猜。
+// ---------------------------------------------------------------------------
+#define ES8311_SLEEP_ATTEMPTS 2
+#define ES8311_SLEEP_RETRY_MS 5
+
+typedef struct {
+    uint8_t reg;
+    uint8_t value;
+} es8311_reg_value_t;
+
+static const es8311_reg_value_t s_es8311_sleep_sequence[] = {
+    {0x32, 0x00}, {0x17, 0x00}, {0x0E, 0xFF}, {0x12, 0x02},
+    {0x14, 0x00}, {0x0D, 0xFA}, {0x15, 0x00}, {0x02, 0x10},
+    {0x00, 0x00}, {0x00, 0x1F}, {0x01, 0x30}, {0x01, 0x00},
+    {0x45, 0x01}, {0x0D, 0xFC}, {0x02, 0x00},
+};
+
+static bool     s_deep_sleeping;
+static esp_err_t s_deep_sleep_result = ESP_OK;
+
+// 停 I2S 通道。READY 状态(=已停)不算错误,否则每次都会误报失败。
+static esp_err_t disable_i2s_channels(void) {
+    esp_err_t first = ESP_OK;
+    if (s_tx && s_tx_primed) {
+        esp_err_t e = i2s_channel_disable(s_tx);
+        if (e == ESP_OK || e == ESP_ERR_INVALID_STATE) s_tx_primed = false;
+        else if (first == ESP_OK) first = e;
+    }
+    if (s_rx && s_rx_primed) {
+        esp_err_t e = i2s_channel_disable(s_rx);
+        if (e == ESP_OK || e == ESP_ERR_INVALID_STATE) s_rx_primed = false;
+        else if (first == ESP_OK) first = e;
+    }
+    return first;
+}
+
+static esp_err_t es8311_force_sleep_once(unsigned attempt) {
+    bool valid = true;
+
+    for (size_t i = 0; i < sizeof(s_es8311_sleep_sequence) /
+                           sizeof(s_es8311_sleep_sequence[0]); i++) {
+        const es8311_reg_value_t *item = &s_es8311_sleep_sequence[i];
+        uint8_t value = item->value;
+        int wr = s_ctrl->write_reg(s_ctrl, item->reg, 1, &value, 1);
+        if (wr == ESP_CODEC_DEV_OK) continue;
+        ESP_LOGE(TAG, "ES8311 休眠写失败 attempt=%u REG%02X expected=0x%02X err=%d",
+                 attempt, item->reg, item->value, wr);
+        valid = false;
+    }
+
+    for (size_t i = 0; i < bsp_es8311_sleep_check_count; i++) {
+        const bsp_es8311_reg_check_t *item = &bsp_es8311_sleep_checks[i];
+        uint8_t actual = 0;
+        int rd = s_ctrl->read_reg(s_ctrl, item->reg, 1, &actual, 1);
+        if (rd == ESP_CODEC_DEV_OK && bsp_es8311_sleep_check_matches(item, actual)) continue;
+        ESP_LOGE(TAG, "ES8311 休眠校验失败 attempt=%u REG%02X want=0x%02X mask=0x%02X "
+                      "actual=0x%02X err=%d",
+                 attempt, item->reg, item->value, item->mask, actual, rd);
+        valid = false;
+    }
+    return valid ? ESP_OK : ESP_FAIL;
+}
+
+// 调用方必须持 control_lock:s_ctrl 与 s_dev 的生命周期都由这把锁保护。
+static esp_err_t es8311_force_sleep(void) {
+    if (!s_ctrl || !s_ctrl->read_reg || !s_ctrl->write_reg) return ESP_ERR_INVALID_STATE;
+    for (unsigned attempt = 1; attempt <= ES8311_SLEEP_ATTEMPTS; attempt++) {
+        esp_err_t e = es8311_force_sleep_once(attempt);
+        if (e == ESP_OK) {
+            ESP_LOGI(TAG, "ES8311 已进入低功耗状态并通过寄存器校验");
+            return ESP_OK;
+        }
+        if (attempt < ES8311_SLEEP_ATTEMPTS) vTaskDelay(pdMS_TO_TICKS(ES8311_SLEEP_RETRY_MS));
+    }
+    ESP_LOGE(TAG, "ES8311 强制休眠失败");
+    return ESP_FAIL;
+}
+
+esp_err_t bsp_audio_sleep(void) {
+    // 音频从没初始化过(例如开机 50 ms 就续睡的分段路径):没什么可关的。
+    if (!s_ctrl) return ESP_OK;
+    if (s_deep_sleeping) return s_deep_sleep_result;
+
+    esp_err_t first = ESP_OK;
+    control_lock();
+    // ① 先删 codec 对象:esp_codec_dev_delete() 内部会写一套"较弱"的 suspend,
+    //    必须跑在 force sleep 之前,否则会把后面写好的寄存器覆盖掉。
+    //    只删 dev + codec_if:I2C 总线、I2S 通道、ctrl_if 都还要用。
+    if (s_dev) {
+        esp_codec_dev_delete(s_dev);
+        s_dev = NULL;
+    }
+    if (s_codec) {
+        int r = audio_codec_delete_codec_if(s_codec);
+        s_codec = NULL;
+        if (r != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "ES8311 codec 释放失败 %d", r);
+            first = ESP_FAIL;
+        }
+    }
+    s_opened = false;
+    // ② 直接写寄存器 + 回读校验(唯一不能靠 datasheet 猜的部分)
+    esp_err_t e = es8311_force_sleep();
+    if (e != ESP_OK && first == ESP_OK) first = e;
+    control_unlock();
+
+    // ③ 停 I2S:通道还在跑的话,即使 codec 睡了,BCLK 仍会持续输出。
+    e = disable_i2s_channels();
+    if (e != ESP_OK && first == ESP_OK) first = e;
+
+    s_deep_sleeping = true;
+    s_deep_sleep_result = first;
+    return first;
+}
+
+esp_err_t bsp_audio_prepare_deep_sleep(void) {
+    esp_err_t first = disable_i2s_channels();
+    const int pins[] = {
+        BSP_I2S_MCLK, BSP_I2S_BCLK, BSP_I2S_WS, BSP_I2S_DOUT, BSP_I2S_DIN,
+    };
+    uint64_t mask = 0;
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        if (pins[i] >= 0) mask |= 1ULL << (unsigned)pins[i];
+    }
+
+    // 悬空会漏电,而且 BCLK 浮空可能让 codec 误判时钟。内部上下拉一律关掉:
+    // 板上没有外部上拉,开内部上拉等于给一个持续漏电的通路。
+    const gpio_config_t cfg = {
+        .pin_bit_mask = mask,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t e = gpio_config(&cfg);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "I2S 引脚高阻配置失败: %s", esp_err_to_name(e));
+        if (first == ESP_OK) first = e;
+    } else {
+        ESP_LOGI(TAG, "I2S MCLK/BCLK/WS/DOUT/DIN 已切换为高阻");
+    }
+    return first;
 }
 
 static esp_err_t set_format(uint32_t hz, uint8_t bits, uint8_t ch) {

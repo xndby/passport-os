@@ -4,6 +4,7 @@ idf_component_register(
          "src/bsp_display_lvgl.c"
          "src/bsp_button.c"
          "src/bsp_audio.c"
+         "src/bsp_es8311_sleep_check.c"
          "src/bsp_audio_volume.c"
          "src/bsp_memory.c"
          "src/bsp_battery.c"

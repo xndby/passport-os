@@ -22,6 +22,11 @@ void bsp_battery_log_status(void);
 // 电池电压 mV;读失败返回 -1。
 int bsp_battery_mv(void);
 
+// 深睡端口:让 CW2017 进入休眠(否则它整夜继续做 SOC 估算)。写 CONFIG 后回读
+// 校验,失败重试一次;仍失败返回 ESP_FAIL,调用方应视为"不能安全入睡"。
+// 芯片不存在(未初始化)时返回 ESP_OK —— 没什么可关的。
+esp_err_t bsp_battery_sleep(void);
+
 #ifdef __cplusplus
 }
 #endif

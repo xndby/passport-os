@@ -265,6 +265,37 @@ done:
 
 int bsp_battery_soc(void) { return s_soc; }
 int bsp_battery_mv(void) { return s_mv; }
+
+// 深睡端口。CW2017 在深睡期间仍供电,不写睡眠配置它会整夜继续做 SOC 估算。
+// 写入后必须回读:CONFIG 的高 4 位才是状态码,低 4 位是保留位,读回要按掩码比。
+esp_err_t bsp_battery_sleep(void) {
+    if (!s_dev) return ESP_OK;   // 芯片没初始化,没什么可关的
+
+    // 与 10 秒轮询互斥:正读一半被改成睡眠态会读到矛盾的 SOC。
+    const bool locked = s_poll_lock && xSemaphoreTake(s_poll_lock, pdMS_TO_TICKS(200)) == pdTRUE;
+    esp_err_t result = ESP_FAIL;
+    for (int attempt = 1; attempt <= 2; attempt++) {
+        uint8_t config = 0;
+        if (cw_read(CW_REG_CONFIG, &config, 1) != 0) break;
+        const uint8_t reserved = config & 0x0F;
+        if (cw_write(CW_REG_CONFIG, reserved | CW_CONFIG_RESTART) != 0) continue;
+        vTaskDelay(pdMS_TO_TICKS(20));
+        if (cw_write(CW_REG_CONFIG, reserved | CW_CONFIG_SLEEP) != 0) continue;
+        vTaskDelay(pdMS_TO_TICKS(10));
+        uint8_t actual = 0;
+        if (cw_read(CW_REG_CONFIG, &actual, 1) == 0 &&
+            (actual & 0xF0) == CW_CONFIG_SLEEP) {
+            ESP_LOGI(TAG, "CW2017 已进入休眠并通过寄存器校验 (CONFIG=0x%02X)", actual);
+            result = ESP_OK;
+            break;
+        }
+        ESP_LOGW(TAG, "CW2017 休眠失败 attempt=%d (CONFIG=0x%02X)", attempt, actual);
+    }
+    if (result != ESP_OK) ESP_LOGE(TAG, "CW2017 连续两次未能进入休眠");
+    if (locked) xSemaphoreGive(s_poll_lock);
+    return result;
+}
+
 void bsp_battery_log_status(void) {
     ESP_LOGI(TAG, "Battery: raw_soc=%d display_soc=%d voltage_mv=%d config=0x%02X alert=0x%02X recovery=%d",
         s_raw_soc, s_soc, s_mv, s_config, s_alert, s_recovery_attempted);

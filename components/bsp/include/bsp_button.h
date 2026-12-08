@@ -40,6 +40,14 @@ int bsp_button_read_mv(void);
 // (真机取证 2026-08-28)。窗口内按键判定直接返回"未按下"。
 void bsp_button_suppress_panel_glitch(void);
 
+// 深睡端口:拆 iot_button → 放 ADC → 按键脚交回数字输入 + 上拉 → 20 ms 后回读电平。
+// level 为 0 表示键还按着,调用方不能入睡(否则低电平唤醒条件立刻成立,设备
+// 会"每秒醒一次")。未初始化时只做引脚配置,返回 ESP_OK。
+//
+// 第一步必须先把读数按死:优先级 6 的 button_task 每 20 ms 调 bsp_button_read_mv()
+// 读同一路 ADC,裸拆 adc_oneshot 会 use-after-free。
+esp_err_t bsp_button_prepare_deep_sleep(int *level);
+
 #ifdef __cplusplus
 }
 #endif

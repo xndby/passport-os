@@ -4,6 +4,7 @@
 #include "apps/school_alarm/school_alarm.h"
 #include "apps/voice/time_sync.h"
 #include "apps/home/home_clock.h"
+#include "launcher/deep_sleep.h"
 #include "launcher/sleep_schedule.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
@@ -238,6 +239,8 @@ static void input_task(void *arg) {
             dispatch_input_message(msg);
         }
         device_control::poll();
+        // 入睡必须在本任务(9 KB 栈)上执行:sys_mon 只置标志。
+        deep_sleep_process();
         app_registry_process_pending_switch();
         reminders::poll();
         settings_tick();
@@ -266,6 +269,8 @@ static void system_monitor_task(void *arg) {
 
         app_registry_tick();
         pomodoro_service_tick();
+        // 只做纯算术判定并置请求标志;真正入睡由 input 任务执行。
+        deep_sleep_request();
         // 唤醒时时钟还不可信(RTC 掉过电)→ 对时完成后补一次上学提醒判定。
         if (school_alarm_pending_enter() &&
             app_registry_get_active() != APP_ID_SCHOOL_ALARM) {
@@ -347,6 +352,10 @@ static void handle_serial_command(int c) {
     // 这条命令让它可以在不真的睡觉的前提下先核对排程。
     // 用 'q'(query)而不是 'L':'L' 已经被下面的"模拟长按 OK"占着,占了就变成
     // 永远执行不到的死分支。
+    // 深睡诊断:'i' 打印闸门与审计环,'y' 跑一遍 6 个端口再重启,'Y' 清故障。
+    if (c == 'i') { deep_sleep_log_state(); return; }
+    if (c == 'y') { deep_sleep_port_selftest(); return; }
+    if (c == 'Y') { deep_sleep_clear_faults(); return; }
     if (c == 'q') {
         if (!home_clock_valid()) {
             ESP_LOGW(TAG, "[SerialCmd] sleep plan: clock not calibrated");
@@ -498,6 +507,8 @@ extern "C" void app_main(void) {
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    // 启动期 deep_sleep_boot() 跑在 NVS 之前,只能把审计记录攒在 RAM 里,这里补写。
+    deep_sleep_flush_audit();
     reminders::initialize();
     lists::initialize();
 
@@ -528,6 +539,14 @@ extern "C" void app_main(void) {
     // 开机就把语音库探一次:分区没烧录/魔数不符要立刻在日志里看到,
     // 而不是等到第一次播报才发现"没声音"。
     ESP_LOGI(TAG, "Offline voice bank: %s", offline_voice_available() ? "ready" : "unavailable");
+    // 定时深睡把我叫醒且已到 06:30(ADR-008 的唯一例外):走与按键唤醒相同的
+    // 判定入口 —— 它会自己检查"是不是工作日 / 在不在窗口内",不在就什么都不做。
+    if (deep_sleep_take_school_hint()) {
+        const school_alarm_wake_t wake = school_alarm_on_wake();
+        if (wake == SCHOOL_ALARM_WAKE_ENTER) app_registry_request_switch(APP_ID_SCHOOL_ALARM);
+        // WAIT_CLOCK:对时结果由 sys_mon 的 school_alarm_pending_enter() 补判。
+        ESP_LOGI(TAG, "Timer wake -> school alarm path, result=%d", (int)wake);
+    }
     // 磷光开机动画(~0.9s,与开机音同步);不再提前初始化/加载 Launcher ——
     // 旧路径会先闪一两帧应用页再跳首页。抽屉首次进入时才会自建界面。
     boot_splash_run();

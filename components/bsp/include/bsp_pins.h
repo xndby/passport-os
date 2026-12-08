@@ -55,6 +55,10 @@
 #define BSP_BTN_ADC_UNIT     ADC_UNIT_1
 #define BSP_BTN_ADC_CHANNEL  ADC_CHANNEL_0    // GPIO0
 #define BSP_BTN_COUNT        3
+// ADC1_CH0 对应的 GPIO 号。深睡唤醒脚必须按【数字引脚】配,不能写 ADC_CHANNEL_0
+// ——ADC 单元占着这脚时 gpio_get_level() 恒读 0,低电平唤醒条件在入睡瞬间就成立,
+// 设备会"每秒醒一次"(官方踩坑记录里就是这么表现的)。
+#define BSP_BTN_GPIO         0
 
 // 每键的电压窗口 {min_mV, max_mV};边界取相邻档中点。
 // 配置 ADC 12 dB 衰减后实测：UP 约 5mV，DOWN 约 300mV，OK 约 600mV。

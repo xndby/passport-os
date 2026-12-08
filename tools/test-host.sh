@@ -53,6 +53,9 @@ python3 tests/test_esp_tls_connect.py
     tests/test_school_alarm.c main/apps/school_alarm/school_alarm_core.c -o "$test_dir/school-alarm"
 "$test_dir/school-alarm"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
+    tests/test_deep_audit.c main/launcher/deep_audit.c -o "$test_dir/deep-audit"
+"$test_dir/deep-audit"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
     tests/test_sleep_schedule.c main/launcher/sleep_schedule.c -o "$test_dir/sleep-schedule"
 "$test_dir/sleep-schedule"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \

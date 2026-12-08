@@ -29,6 +29,16 @@ void bsp_audio_deinit(void);
 // Final power-off step only: close codec and retain its control lock until sleep.
 void bsp_audio_prepare_sleep(void);
 
+// ---- 深睡端口(签名与官方 FoloToy/ai-passport 一致) ----
+// 让 ES8311 真正进入挂起:先删 codec 对象(它的 suspend 较弱),再直接写寄存器
+// 并逐条回读校验,最后停 I2S。失败表示"codec 可能仍在工作态"(mA 级漏电),
+// 调用方应视为不能入睡。幂等:第二次调用返回第一次的结果。
+esp_err_t bsp_audio_sleep(void);
+
+// 深睡专用:确保 I2S 已停,再把 MCLK/BCLK/WS/DOUT/DIN 切成高阻输入。
+// 只能在"之后立刻 esp_deep_sleep_start()"的路径上调用,不能用于 light sleep。
+esp_err_t bsp_audio_prepare_deep_sleep(void);
+
 // 设置采样格式。同格式重复调用是廉价的(直接复用已打开的 codec)。
 //
 // ⚠ 这里有个必须绕开的坑:esp_codec_dev_open() 在 codec【已打开】时会直接返回 OK 且

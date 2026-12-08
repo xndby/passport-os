@@ -2,18 +2,16 @@
 
 #include "launcher/app_registry.h"
 #include "launcher/battery_guard.h"
+#include "launcher/deep_sleep.h"
 #include "launcher/system_overlay.h"
 #include "apps/reminders/reminder_service.h"
 #include "ui_sfx.h"
 #include "bsp_audio.h"
 #include "bsp_battery.h"
-#include "bsp_button.h"
 #include "bsp_display.h"
-#include "bsp_pins.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -23,7 +21,6 @@ namespace {
 
 constexpr char kTag[] = "power";
 constexpr gpio_num_t kWakePin = GPIO_NUM_0;  // shared button ADC node
-constexpr uint16_t kButtonRanges[BSP_BTN_COUNT][2] = BSP_BTN_MV_TABLE;
 bool s_hold_hint;
 
 void wake_pin_input() {
@@ -37,25 +34,6 @@ void wake_pin_input() {
     gpio_config(&pin);
 }
 
-[[noreturn]] void sleep_now() {
-    // LEDC stops in deep sleep and the pin would float; a floating backlight
-    // pin lights the LED. Hold it low; app_main releases the hold at boot.
-    const gpio_config_t bl = {
-        .pin_bit_mask = 1ULL << BSP_LCD_BL,
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&bl);
-    gpio_set_level((gpio_num_t)BSP_LCD_BL, 0);
-    gpio_hold_en((gpio_num_t)BSP_LCD_BL);
-    gpio_deep_sleep_hold_en();
-    wake_pin_input();
-    esp_deep_sleep_enable_gpio_wakeup(1ULL << kWakePin, ESP_GPIO_WAKEUP_GPIO_LOW);
-    esp_deep_sleep_start();
-}
-
 void show_notice(const char *text, uint32_t ms) {
     if (bsp_lvgl_lock(500)) {
         app_registry_wake_for_notice();
@@ -67,17 +45,28 @@ void show_notice(const char *text, uint32_t ms) {
 }  // namespace
 
 void power_boot_check(void) {
+    // 第一件事不是看唤醒原因,是让深睡层消费上一次留下的失败位图与漂移。
+    // esp_restart() 是软件复位,esp_sleep_get_wakeup_cause() 返回 UNDEFINED
+    // 而不是 TIMER/GPIO —— 只按 TIMER/GPIO 分流的话,错误记录永远不会被读到。
+    const deep_boot_t boot = deep_sleep_boot();
+
+    if (boot == DEEP_BOOT_CONTINUE) {
+        // 定时器把我叫醒,但还没到计划点:什么都别初始化,直接接着睡。
+        // 这条路径上 BSP 全部未初始化,6 个端口会退化成"只做引脚安全处理",
+        // 单次醒来-入睡只要几十毫秒,比分段睡眠的收益更划算。
+        if (power_continue_deep_sleep()) return;   // 成功时不返回
+        ESP_LOGW(kTag, "cannot continue sleeping; booting normally");
+    }
+
     if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_GPIO) return;
     wake_pin_input();
     // Boot already took ~0.3 s of the hold; ask for another 0.8 s.
     for (int i = 0; i < 40; ++i) {
         if (gpio_get_level(kWakePin)) {
-            // 接定时深睡后这里必须改道:裸调 sleep_now() 只挂 GPIO 唤醒,会把
-            // sleep_schedule 算出的 RTC 定时器丢掉 —— 用户误触一下 UP,当晚
-            // 06:30 的自动醒来就没了。到时候统一收口到
-            // power_enter_deep_sleep(),由它每次入睡前重算并同时注册两个唤醒源。
+            // 误触(兜里碰一下):立刻回睡。timed=true —— 不能只挂 GPIO,
+            // 否则当晚 06:30 的 RTC 定时唤醒就丢了。
             ESP_LOGI(kTag, "Wake key released early; back to sleep");
-            sleep_now();
+            power_enter_deep_sleep("bump", true);
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -94,18 +83,9 @@ void power_off(const char *message) {
         show_notice(message, 0);
         vTaskDelay(pdMS_TO_TICKS(1800));
     }
-    esp_wifi_stop();
-    // Keep the LVGL lock: nothing may flush to the panel after SLPIN.
-    bsp_lvgl_lock(1000);
-    bsp_display_backlight(0);
-    bsp_display_power(false);
-    // Wait for the shared button node to return high before arming wakeup.
-    for (int released = 0, waited = 0; released < 5 && waited < 500; ++waited) {
-        released = bsp_button_read_mv() < kButtonRanges[BSP_BTN_COUNT - 1][1] ? 0 : released + 1;
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    bsp_audio_prepare_sleep();
-    sleep_now();
+    // 之后的关断序列(电量计 / ES8311 / I2S / I2C / 面板 / 按键)全部由
+    // power_enter_deep_sleep() 按固定顺序执行,不再在这里各做一半。
+    power_enter_deep_sleep(message ? message : "power off", false);
 }
 
 bool power_battery_tick(void) {

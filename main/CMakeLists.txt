@@ -33,6 +33,8 @@ idf_component_register(
         "launcher/timer_resume.cc"
         "launcher/settings.cc"
         "launcher/power.cc"
+        "launcher/deep_sleep.cc"
+        "launcher/deep_audit.c"
         "launcher/time_guard.cc"
         "launcher/system_overlay.cc"
         "fonts/buddy_font_16.c"

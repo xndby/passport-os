@@ -40,6 +40,15 @@ uint8_t bsp_display_get_master_brightness(void);
 void bsp_display_power(bool on);
 
 // ---------------------------------------------------------------------------
+// 深睡端口:DISPOFF + SLPIN,停背光 PWM(ledc_stop),SPI/背光脚设安全电平并
+// gpio_hold,最后 gpio_deep_sleep_hold_en()。必须在持 LVGL 锁的前提下调用 ——
+// 之后不能再有任何 flush 写进已 SLPIN 的面板。未初始化时仍会做引脚安全处理。
+esp_err_t bsp_display_prepare_deep_sleep(void);
+
+// LVGL 端口是否已初始化。深睡路径用它决定要不要拿 LVGL 锁:分段续睡时
+// app_main 刚起来、LVGL 还没建,lvgl_port_lock() 会碰到未创建的互斥量。
+bool bsp_lvgl_ready(void);
+
 // LVGL 接入(可选层)。必须先 bsp_display_init() 成功后再调。
 // 不想用 LVGL 的开发者可忽略本段,直接用 bsp_display_panel() 自己画。
 // ---------------------------------------------------------------------------

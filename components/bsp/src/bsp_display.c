@@ -3,6 +3,7 @@
 #include "bsp_display.h"
 #include "bsp_button.h"
 #include "bsp_pins.h"
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/ledc.h"
 #include "esp_heap_caps.h"
@@ -57,6 +58,15 @@ static const st_init_cmd_t ST7789P3_CMDS[] = {
             0x40, 0x3A, 0x15, 0x15, 0x26, 0x2A}, 14, 10},  // NVGAMCTRL 负伽马
 };
 
+// 深睡安全电平:CS 拉高(不选中)、SCLK/MOSI/DC/背光拉低。背光脚尤其关键 ——
+// LEDC 停振后引脚浮空会点亮 LED(这就是 power.cc 里那条 gpio_hold_en 注释的来历)。
+// 这张表也被 bsp_display_init() 用来解除上一次深睡留下的 hold。
+static const gpio_num_t s_deep_sleep_pins[] = {
+    (gpio_num_t)BSP_LCD_CS, (gpio_num_t)BSP_LCD_SCLK, (gpio_num_t)BSP_LCD_MOSI,
+    (gpio_num_t)BSP_LCD_DC, (gpio_num_t)BSP_LCD_BL,
+};
+static const uint8_t s_deep_sleep_levels[] = { 1, 0, 0, 0, 0 };
+
 static void backlight_init(void) {
     if (BSP_LCD_BL < 0) { ESP_LOGW(TAG, "背光引脚未接 MCU,亮度不可调"); return; }
     ledc_timer_config_t t = {
@@ -86,6 +96,13 @@ static void backlight_init(void) {
 
 esp_err_t bsp_display_init(void) {
     if (s_panel) return ESP_OK;
+
+    // 上一次深睡给 LCD 引脚加了 hold(gpio_hold_en + gpio_deep_sleep_hold_en),
+    // 不清掉的话 SPI 输出不会跟随外设,屏幕会是黑的/花屏。
+    for (size_t i = 0; i < sizeof(s_deep_sleep_pins) / sizeof(s_deep_sleep_pins[0]); i++) {
+        const gpio_num_t pin = s_deep_sleep_pins[i];
+        if ((int)pin >= 0) gpio_hold_dis(pin);
+    }
 
     spi_bus_config_t bus = {
         .mosi_io_num = BSP_LCD_MOSI,
@@ -208,6 +225,67 @@ void bsp_display_set_master_brightness(uint8_t percent) {
 
 uint8_t bsp_display_get_master_brightness(void) {
     return s_master_brightness;
+}
+
+static esp_err_t display_set_safe_levels(void) {
+    esp_err_t first = ESP_OK;
+    for (size_t i = 0; i < sizeof(s_deep_sleep_pins) / sizeof(s_deep_sleep_pins[0]); i++) {
+        const gpio_num_t pin = s_deep_sleep_pins[i];
+        if ((int)pin < 0) continue;
+        const gpio_config_t cfg = {
+            .pin_bit_mask = 1ULL << (unsigned)pin,
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        esp_err_t e = gpio_config(&cfg);
+        if (e == ESP_OK) e = gpio_set_level(pin, s_deep_sleep_levels[i]);
+        if (e != ESP_OK && first == ESP_OK) first = e;
+    }
+    return first;
+}
+
+esp_err_t bsp_display_prepare_deep_sleep(void) {
+    esp_err_t first = ESP_OK;
+
+    if (s_panel && s_io) {
+        // 先 DISPOFF 停像素驱动,再 SLPIN 停内部振荡器:P3 面板只发 SLPIN 不灭屏,
+        // 液晶仍被扫描驱动,既费电又留残影。
+        esp_err_t e = esp_lcd_panel_disp_on_off(s_panel, false);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "ST7789 DISPOFF 失败: %s", esp_err_to_name(e));
+            first = e;
+        }
+        e = esp_lcd_panel_io_tx_param(s_io, 0x10, NULL, 0);   // SLPIN
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "ST7789 SLPIN 失败: %s", esp_err_to_name(e));
+            if (first == ESP_OK) first = e;
+        }
+    }
+
+    bsp_display_backlight(0);
+    if (s_bl_ready && BSP_LCD_BL >= 0) {
+        // 只把 duty 设 0 不够:PWM 还在跑,深睡时 LEDC 掉电,引脚浮空会点亮 LED。
+        esp_err_t e = ledc_stop(BSP_BL_LEDC_MODE, BSP_BL_LEDC_CHANNEL, 0);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "背光 PWM 停止失败: %s", esp_err_to_name(e));
+            if (first == ESP_OK) first = e;
+        }
+    }
+
+    esp_err_t e = display_set_safe_levels();
+    if (e != ESP_OK && first == ESP_OK) first = e;
+
+    for (size_t i = 0; i < sizeof(s_deep_sleep_pins) / sizeof(s_deep_sleep_pins[0]); i++) {
+        const gpio_num_t pin = s_deep_sleep_pins[i];
+        if ((int)pin < 0) continue;
+        e = gpio_hold_en(pin);
+        if (e != ESP_OK && first == ESP_OK) first = e;
+    }
+    gpio_deep_sleep_hold_en();
+    ESP_LOGI(TAG, "ST7789 已休眠,LCD SPI 与背光安全电平已保持");
+    return first;
 }
 
 void bsp_display_power(bool on) {

@@ -51,6 +51,9 @@ void app_registry_tick(void);
 void app_registry_set_screen_timeout(uint16_t seconds);
 uint16_t app_registry_get_screen_timeout(void);
 bool app_registry_screen_is_on(void);
+// 屏幕熄灭是否已持续至少 seconds 秒。深睡层用它判断"真的没人用了"。
+// 亮着、或者刚熄不到这个时长,一律返回 false。
+bool app_registry_screen_off_for(uint32_t seconds);
 // 前台应用进入"暗屏待命"：背光 0 + 面板 DISPOFF/SLPIN + LVGL 心跳放慢到 1 s +
 // 交还 PM 锁。这样两次提醒之间的空档里芯片能进 light sleep（原来只关背光，
 // 面板仍在上电扫描、CPU 全速、LVGL 100~200 ms 心跳空转，实测白烧十几 mA）。

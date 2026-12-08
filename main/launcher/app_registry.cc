@@ -190,6 +190,8 @@ void show_clean_launch_notice(passport_app_id_t id);
 
 // 息屏与背光管理
 std::atomic<bool> s_screen_on{true};
+// 熄屏时刻(esp_timer 微秒)。深睡层用"熄了多久"判断能不能睡;0 = 从没熄过。
+std::atomic<int64_t> s_screen_off_us{0};
 std::atomic<passport_app_id_t> s_pending_target{APP_ID_COUNT};
 esp_pm_lock_handle_t s_display_awake_lock = nullptr;
 std::atomic<int64_t> s_last_activity_us{0};
@@ -583,6 +585,7 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
             bsp_display_power(true);
             bsp_display_backlight(100);
             s_screen_on.store(true, std::memory_order_release);
+            s_screen_off_us.store(0, std::memory_order_release);
             s_last_activity_us.store(now, std::memory_order_release);
             {
                 resume_target_refresh(lv_display_get_default());
@@ -744,6 +747,7 @@ void app_registry_tick(void) {
             lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
             if (refr) lv_timer_pause(refr);
             s_screen_on.store(false, std::memory_order_release);
+            s_screen_off_us.store(esp_timer_get_time(), std::memory_order_release);
             // 诊断口:面板已经睡,但如果还要用串口验收,就别把 PM 锁还回去。
             display_lock_release(false);
             bsp_lvgl_unlock();
@@ -798,6 +802,13 @@ uint16_t app_registry_get_screen_timeout(void) {
 }
 
 bool app_registry_screen_is_on(void) { return s_screen_on.load(std::memory_order_acquire); }
+
+bool app_registry_screen_off_for(uint32_t seconds) {
+    if (s_screen_on.load(std::memory_order_acquire)) return false;
+    const int64_t off = s_screen_off_us.load(std::memory_order_acquire);
+    if (off <= 0) return false;
+    return esp_timer_get_time() - off >= static_cast<int64_t>(seconds) * 1000000LL;
+}
 
 bool app_registry_active_uses_wifi(void) {
     // 白名单反着写:只列出"确定不需要网络"的页面,其余一律当成在用网。

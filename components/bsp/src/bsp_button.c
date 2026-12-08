@@ -7,8 +7,11 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 // 面板上电瞬态抑制窗口:SLPOUT+120ms+DISPON+LVGL 全屏刷新 ~300ms,取 600ms。
 #define BSP_BTN_PANEL_GLITCH_US (600 * 1000)
@@ -144,4 +147,65 @@ int bsp_button_read_mv(void) {
     if (adc_oneshot_read(s_adc, BSP_BTN_ADC_CHANNEL, &raw) != ESP_OK) return -1;
     if (adc_cali_raw_to_voltage(s_cali, raw, &mv) != ESP_OK) return -1;
     return mv;
+}
+
+esp_err_t bsp_button_prepare_deep_sleep(int *level) {
+    if (level) *level = 0;
+
+    // ① 先把读数按死。button_task 每 20 ms 调一次 bsp_button_read_mv(),
+    //    直接 adc_oneshot_del_unit() 会 use-after-free 或触发 ADC 驱动断言。
+    //    抑制窗内 read_mv() 直接返回 -1,不会进驱动。
+    button_adc_set_ignore_until(INT64_MAX);
+    // ② 等一个完整轮询周期:button_task 可能已经过了时间检查、正卡在
+    //    adc_oneshot_read() 里。等过 20 ms,下一次读才会走抑制分支。
+    vTaskDelay(pdMS_TO_TICKS(25));
+
+    // ③ 停 iot_button,再放 ADC。顺序不能反:反过来定时器回调会碰到已释放的句柄。
+    esp_err_t first = ESP_OK;
+    s_cb = NULL;
+    s_user = NULL;
+    for (int i = BSP_BTN_COUNT - 1; i >= 0; i--) {
+        if (!s_btn[i]) continue;
+        esp_err_t e = iot_button_delete(s_btn[i]);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "按键 %d 删除失败: %s", i, esp_err_to_name(e));
+            if (first == ESP_OK) first = e;
+            continue;
+        }
+        s_btn[i] = NULL;
+    }
+    for (int i = 0; i < BSP_BTN_COUNT; ++i) {
+        if (s_btn[i]) {
+            // 还有按键没删掉就绝不能放 ADC —— 那会留下一个仍在轮询的驱动,
+            // 同时让调用方以为可以安全入睡。
+            ESP_LOGE(TAG, "按键驱动未完全停止,拒绝释放 ADC");
+            return first == ESP_OK ? ESP_ERR_INVALID_STATE : first;
+        }
+    }
+    if (s_cali) {
+        esp_err_t e = adc_cali_delete_scheme_curve_fitting(s_cali);
+        if (e != ESP_OK && first == ESP_OK) first = e;
+        else if (e == ESP_OK) s_cali = NULL;
+    }
+    if (s_adc) {
+        esp_err_t e = adc_oneshot_del_unit(s_adc);
+        if (e != ESP_OK && first == ESP_OK) first = e;
+        else if (e == ESP_OK) s_adc = NULL;
+    }
+
+    // ④ 交回数字输入 + 上拉。ADC 单元占着这脚时数字电平恒读 0,不交回就
+    //    武装低电平唤醒 = 每秒醒一次(官方踩坑记录里的周期性重启)。
+    const gpio_num_t pin = (gpio_num_t)BSP_BTN_GPIO;
+    esp_err_t e = gpio_set_direction(pin, GPIO_MODE_INPUT);
+    if (e == ESP_OK) e = gpio_set_pull_mode(pin, GPIO_PULLUP_ONLY);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "按键脚 GPIO%d 切回数字输入失败: %s", (int)pin, esp_err_to_name(e));
+        return first == ESP_OK ? e : first;
+    }
+
+    // 上拉建立需要时间,再回读。
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (level) *level = gpio_get_level(pin);
+    ESP_LOGI(TAG, "按键驱动已停止,唤醒脚 GPIO%d 电平=%d", (int)pin, level ? *level : -1);
+    return first;
 }
