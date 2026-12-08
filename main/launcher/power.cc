@@ -46,6 +46,12 @@ void show_notice(const char *text, uint32_t ms) {
 }  // namespace
 
 void power_boot_check(void) {
+    // 无论这次是深睡唤醒、浅睡唤醒还是正常上电,先把上一次留下的 pad hold 清掉。
+    // bsp_display_prepare_deep_sleep() 给 LCD 五脚 gpio_hold_en 过,并调了
+    // gpio_deep_sleep_hold_en();bsp_display_init() 也会逐个 gpio_hold_dis,这里
+    // 只是兜底 —— 漏一次就是"屏幕黑着但 CPU 在跑"。正常上电时调用无害。
+    gpio_deep_sleep_hold_dis();
+
     // 第一件事不是看唤醒原因,是让深睡层消费上一次留下的失败位图与漂移。
     // esp_restart() 是软件复位,esp_sleep_get_wakeup_cause() 返回 UNDEFINED
     // 而不是 TIMER/GPIO —— 只按 TIMER/GPIO 分流的话,错误记录永远不会被读到。
@@ -61,39 +67,34 @@ void power_boot_check(void) {
 
     if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_GPIO) return;
 
-    // 上一次深睡在 bsp_display_prepare_deep_sleep() 里调过
-    // gpio_deep_sleep_hold_en(),这是**全局**开关:按键脚 GPIO0 也被一起冻在
-    // 深睡那一刻的电平上。真机 2026-12-08 按住 UP 整整 2 s 仍被判"已松开"→
-    // 回睡,根因就是这条。先解除全局 hold,再把唤醒脚恢复成普通输入。
-    // LCD 引脚在 prepare 里已经写过安全电平(背光 LEDC 已 stop、duty=0),
-    // 解除 hold 不会让它们浮空点亮。
-    gpio_deep_sleep_hold_dis();
+    // 按键脚本身没有被 gpio_hold_en 过,这里再单独清一次是为了"从任何残留状态
+    // 恢复成普通输入"。上一版把"按住 UP 2 s 仍被判松手"归因于全局 hold 冻住了
+    // GPIO0,那是错的(评审 2026-12-08 P1-2):hold 只作用于 gpio_hold_en 过的脚,
+    // 作用于 pad 的输出/配置,不影响输入读数。真正的原因见下面的判定规则。
     gpio_hold_dis(kWakePin);
     wake_pin_input();
 
-    // 判定规则:连续按住 400 ms 就开机,连续读到 60 ms 高才认定"真的松手"。
+    // 判定规则:连续按住 500 ms 就开机,只有连续读到 60 ms 高才认定"真的松手"。
     // 旧写法是"800 ms 窗口里任何一次读到高就回睡",两个毛病:
     //   ① boot 本身已经吃掉 0.3-1.0 s,再等 800 ms,用户得按住 2 s 以上;
     //   ② 按住时的接触抖动只要抖出一次高电平就当场回睡 —— 越按越像没按。
-    // 400 ms 是防"兜里误触"的下限(boot 时间本身也算在按住时长里),再短就会
-    // 随手碰一下就开机。
+    // 循环正常跑完(中途没有连续 3 次高电平)就按"仍然按着"处理,这样单次抖动
+    // 不再一票否决;上一版要求 low_run 连续 20 次,抖一下就永远凑不满。
     const int64_t wake_us = esp_timer_get_time();
-    int low_run = 0;
     int high_run = 0;
-    bool stay_awake = false;
-    for (int i = 0; i < 20; ++i) {          // 最多 400 ms
+    bool released = false;
+    for (int i = 0; i < 25; ++i) {          // 最多 500 ms
         if (gpio_get_level(kWakePin)) {
-            ++high_run;
-            low_run = 0;
+            if (++high_run >= 3) {          // 连续 60 ms 高 = 真的松手了
+                released = true;
+                break;
+            }
         } else {
-            ++low_run;
             high_run = 0;
         }
-        if (high_run >= 3) break;           // 连续 60 ms 高 = 真的松手了
-        if (low_run >= 20) { stay_awake = true; break; }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    if (!stay_awake) {
+    if (released) {
         // 误触(兜里碰一下):立刻回睡,并**沿用上一次的意图** ——
         // 上次是定时深睡就保留 06:30 的 RTC 定时器;上次是用户主动关机就
         // 仍然只挂 GPIO,不能偷偷把机器叫醒。
@@ -103,10 +104,6 @@ void power_boot_check(void) {
     }
     ESP_LOGI(kTag, "Powered on by UP key (confirmed in %lld ms)",
              (long long)((esp_timer_get_time() - wake_us) / 1000));
-    // 用户此刻多半还压着 UP(习惯按到屏幕亮)。按键驱动初始化后会把这段残留
-    // 按压判成"UP 长按",而首页的 UP 长按是上传/配网 —— 开机直接跳配网页。
-    // 先登记一次"吞掉",松手了也无副作用(那一次长按根本不会来)。
-    if (gpio_get_level(kWakePin) == 0) app_registry_swallow_next_up_long();
 }
 
 void power_off(const char *message) {

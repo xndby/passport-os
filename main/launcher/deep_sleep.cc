@@ -44,7 +44,9 @@ namespace {
 
 constexpr char kTag[] = "deep_sleep";
 constexpr uint32_t kMagic = 0x44534C50u;  // 'DSLP'
-constexpr uint16_t kVersion = 1;
+// v2:新增 selftest 字段。改布局必须动 version,否则旧 RTC 内容会被当成
+// 新结构解析(字段错位比直接失效更难查)。
+constexpr uint16_t kVersion = 2;
 constexpr gpio_num_t kWakePin = GPIO_NUM_0;
 
 // 上电后 3 分钟内不自动入睡:留出人工/自动干预窗口。分段续睡不受此限。
@@ -66,6 +68,7 @@ typedef struct {
     uint8_t  fail_bitmap;        // 阶段 B 里哪一步失败(位图),0 = 正常
     uint8_t  target_type;        // sleep_target_t
     uint8_t  user_off;           // 1 = 上次是用户主动关机(timed=false)
+    uint8_t  selftest;           // 1 = 这次是串口 'n' 的定时自检,醒来必须回桌面
     // 诊断:上一次唤醒的真实原因与复位原因。真机出问题时 USB 早断了,只能靠
     // 这两个值回来复盘 —— "以为是 GPIO 唤醒,其实是 TIMER" 这种必须能看见。
     uint8_t  last_cause;
@@ -254,6 +257,19 @@ bool wake_key_released() {
                  (int)GPIO_NUM_0);
     }
 
+    // 唤醒源必须先清空再按需武装。
+    // CONFIG_PM_ENABLE + light_sleep_enable=true 时,Tickless Idle 每次进浅睡
+    // 都会在内部调 esp_sleep_enable_timer_wakeup() 挂一个几十 ms~1 s 的 RTC
+    // timer(用来按 tick 唤醒);浅睡醒来它**不会清零**。关机式深睡
+    // (timed=false)只跳过自己的 timer 武装,于是直接继承了那条残留 →
+    // 刚睡下不到 1 s 就被 ESP_SLEEP_WAKEUP_TIMER 叫醒。真机 2026-12-08:
+    // 长按 OK 关机 → 黑屏约 1 s → 自己启动到桌面,审计里 cause=4 reset=8。
+    // 没激活过唤醒源时它会返回 ESP_ERR_INVALID_STATE,那不算错。
+    const esp_err_t cleared = esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    if (cleared != ESP_OK && cleared != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(kTag, "clear wakeup sources: %s", esp_err_to_name(cleared));
+    }
+
     // 唤醒源必须检查返回值:武装失败就等于"没有唤醒源",睡下去只能拔电。
     // 上一版直接忽略返回值,真机出问题时只能靠猜。
     esp_err_t arm = ESP_OK;
@@ -327,6 +343,44 @@ deep_boot_t deep_sleep_boot(void) {
     if (cause != ESP_SLEEP_WAKEUP_TIMER) return DEEP_BOOT_NONE;
 
     const int64_t now = static_cast<int64_t>(time(nullptr));
+
+    // 走漂移判定之前必须先按"这次唤醒该不该发生"分流。
+    // 顺序错了会连锁:关机式深睡(chunk_wake_epoch=0)一旦被残留 timer 叫醒,
+    // drift 会被算成 now-0 ≈ 1.79e9 s,必然判成漂移异常 → fail_streak 三次
+    // 就触发 deep_audit_downgraded(),在下面几行的降级分支里提前 return
+    // DEEP_BOOT_NONE,**把"没有计划点就回睡"那条兜底整个绕过** → 关机变开机。
+    // 真机 2026-12-08:streak 一路涨到 6,每次长按 OK 关机都黑 1 s 后自启。
+
+    // ① 串口 'n' 的定时自检:只验"睡得着、醒得来、漂多少",醒来必须回桌面。
+    //    没有这个标志时,target_type=NONE 会把它当成"无计划点"再睡回去,
+    //    而在 user_off=0 下那就是直接睡到下一个正式计划点(06:30)。
+    if (s_state.selftest) {
+        s_state.selftest = 0;
+        const bool clock_ok = now >= 1700000000LL && s_state.chunk_wake_epoch > 0;
+        const int32_t d = clock_ok
+                              ? static_cast<int32_t>(now - s_state.chunk_wake_epoch) : 0;
+        queue_record(DEEP_WAKE_TIMER, s_state.chunk_wake_epoch, now, d, 0);
+        ESP_LOGW(kTag, "timer self-test done: drift=%+ld s (clock=%d)",
+                 static_cast<long>(d), clock_ok ? 1 : 0);
+        return DEEP_BOOT_NONE;
+    }
+
+    // ② 用户主动关机(只挂了 GPIO)却醒在 timer 上:这是残留唤醒源,不是漂移。
+    //    记账可以,但**不能碰 fail_streak / worst_drift** —— 它跟"定时睡不准"
+    //    是两回事,记进去只会把定时深睡永久降级。
+    if (s_state.user_off) {
+        queue_record(DEEP_WAKE_TIMER, s_state.chunk_wake_epoch, now, 0, 0);
+        ESP_LOGW(kTag, "timer wake while user_off (stale wakeup source?); sleeping again");
+        return DEEP_BOOT_CONTINUE;
+    }
+
+    // ③ 剩下的才可能是正常定时唤醒。没有本段/没有目标都不算漂移。
+    if (s_state.chunk_wake_epoch <= 0 || s_state.target_type == SLEEP_TARGET_NONE) {
+        queue_record(DEEP_WAKE_TIMER, s_state.chunk_wake_epoch, now, 0, 0);
+        ESP_LOGW(kTag, "timer wake without a plan point; sleeping again");
+        return DEEP_BOOT_CONTINUE;
+    }
+
     if (now < 1700000000LL) {
         // 时间没恢复(RTC 掉过电):算不出漂移,分段也失去意义。
         // 直接正常启动,让 time_guard 的补对时逻辑接管。
@@ -362,10 +416,8 @@ deep_boot_t deep_sleep_boot(void) {
     }
 
     if (s_state.target_type == SLEEP_TARGET_NONE) {
-        // 没有计划点却被 timer 叫醒 —— 这不该发生。别启动到桌面:用户可能
-        // 刚刚"关机"了,屏幕自己亮起来会被当成故障(真机 2026-12-08 就是这样)。
-        // 按上一次的意图再睡回去;user_off 时 power_continue_deep_sleep()
-        // 只会挂 GPIO,不会偷偷武装定时器。
+        // 理论上走不到这里(上面 ③ 已经拦过),留着是为了将来加新的返回路径时
+        // 别把"没有计划点却亮屏"这个真机事故放回来。
         ESP_LOGW(kTag, "timer wake without a plan point (user_off=%u); sleeping again",
                  (unsigned)s_state.user_off);
         return DEEP_BOOT_CONTINUE;
@@ -475,7 +527,12 @@ void power_enter_deep_sleep(const char *reason, bool timed) {
 }
 
 bool power_continue_deep_sleep(void) {
-    if (!state_valid()) return false;
+    // 这里的每个 return false 都会让调用方"正常启动到桌面",是"关机后自己亮了"
+    // 的最后一道出口。以前四条全是静默的,真机上只能靠猜 —— 全部带上原因。
+    if (!state_valid()) {
+        ESP_LOGE(kTag, "continue sleep: state invalid (magic/version mismatch)");
+        return false;
+    }
     // 用户主动关掉的机器:续睡也只能是关机式(只挂 GPIO),绝不重新武装定时器。
     if (s_state.user_off) enter_sleep("chunk-off", 0, false);
 
@@ -490,19 +547,26 @@ bool power_continue_deep_sleep(void) {
     //    不亮屏、不进 UI(ADR-008),这里顺手换到下一个计划点。
     if (sleep_sec <= 0) {
         const sleep_plan_t plan = sleep_schedule_plan(now, time_sync_tz_offset_sec(), 0);
-        if (plan.target == SLEEP_TARGET_NONE) return false;
+        if (plan.target == SLEEP_TARGET_NONE) {
+            ESP_LOGW(kTag, "continue sleep: no plan point left; booting normally");
+            return false;
+        }
         s_state.target_epoch = plan.wake_epoch;
         s_state.target_type = static_cast<uint8_t>(plan.target);
         sleep_sec = chunk_toward(now, plan.wake_epoch, SLEEP_SCHEDULE_CHUNK_MAX);
-        if (sleep_sec <= 0) return false;
+        if (sleep_sec <= 0) {
+            ESP_LOGW(kTag, "continue sleep: chunk_toward=%d s; booting normally",
+                     (int)sleep_sec);
+            return false;
+        }
     }
     enter_sleep("chunk", sleep_sec, true);
 }
 
 void deep_sleep_log_state(void) {
-    ESP_LOGI(kTag, "last wake: cause=%u reset=%u user_off=%u chunk=%lld target=%lld type=%u",
+    ESP_LOGI(kTag, "last wake: cause=%u reset=%u user_off=%u selftest=%u chunk=%lld target=%lld type=%u",
              (unsigned)s_state.last_cause, (unsigned)s_state.last_reset,
-             (unsigned)s_state.user_off, (long long)s_state.chunk_wake_epoch,
+             (unsigned)s_state.user_off, (unsigned)s_state.selftest, (long long)s_state.chunk_wake_epoch,
              (long long)s_state.target_epoch, (unsigned)s_state.target_type);
     ESP_LOGI(kTag, "enabled=%d usb=%d clock=%d state=%d streak=%u wakes=%u worst_drift=%ld",
              timed_sleep_enabled() ? 1 : 0, usb_host_attached() ? 1 : 0,
@@ -536,6 +600,9 @@ void deep_sleep_timed_selftest(uint32_t seconds) {
     s_state.target_type = SLEEP_TARGET_NONE;
     s_state.target_epoch = 0;
     s_state.user_off = 0;
+    // 自检标志:醒来后 deep_sleep_boot() 要据此直接回桌面,而不是把
+    // target_type=NONE 当成"无计划点"再睡到下一个正式计划点。
+    s_state.selftest = 1;
     ESP_LOGW(kTag, "timed self-test: sleeping %u s", (unsigned)seconds);
     enter_sleep("timed-test", static_cast<int32_t>(seconds), true);
 }
@@ -578,6 +645,7 @@ void deep_sleep_clear_faults(void) {
         s_state.fail_bitmap = 0;
         s_state.timer_wake_count = 0;
         s_state.worst_drift_sec = 0;
+        s_state.selftest = 0;
     }
     deep_audit_ring_t ring;
     deep_audit_init(&ring);

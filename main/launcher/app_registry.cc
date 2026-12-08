@@ -231,11 +231,6 @@ void display_lock_release(bool force) {
 // 长按 OK 强制返回标志
 bool s_ok_long_triggered = false;
 
-// 深睡唤醒后要吞掉的那一次 UP 长按(见 app_registry_swallow_next_up_long)。
-// 置位在 power_boot_check()(main 任务),清位在 dispatch_key()(input 任务),
-// 两个任务之间用原子量。
-std::atomic<bool> s_swallow_up_long{false};
-
 // Keep the last image in the panel while releasing the old LVGL tree. This
 // empty screen exists only to keep LVGL's active pointer valid; never draw it.
 lv_obj_t *s_handoff_screen = nullptr;
@@ -358,12 +353,6 @@ void show_clean_launch_notice(passport_app_id_t id) {
 }
 
 } // namespace
-
-// 必须定义在匿名 namespace 之外:头文件声明的是全局符号,放进匿名 namespace
-// 会变成另一个内部链接函数,宿主测试立刻报 -Wunused-function。
-void app_registry_swallow_next_up_long(void) {
-    s_swallow_up_long.store(true, std::memory_order_release);
-}
 
 void app_registry_set_app_list(const passport_app_t *const *apps, size_t count) {
     if (apps && count) {
@@ -654,15 +643,6 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
     }
 
     if (reminders::intercept_key(btn,event)) return;
-
-    // 开机那一下按住 UP 的残留按压会被按键驱动判成长按,而首页的 UP 长按是
-    // "上传/配网"。吞掉一次,别让用户开完机就掉进配网页。
-    if (btn == BSP_BTN_UP && event == BTN_EVT_LONG &&
-        s_swallow_up_long.exchange(false, std::memory_order_acq_rel)) {
-        ESP_LOGI(TAG, "swallow UP long: this was the power-on hold");
-        return;
-    }
-
     const auto source = s_active_id.load();
     auto feedback = [&](ui_sfx_kind_t kind) {
         if (s_pending_target == APP_ID_COUNT && !boot_chime_busy() &&
