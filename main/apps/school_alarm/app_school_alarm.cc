@@ -102,7 +102,10 @@ void apply_screen(screen_state_t want) {
                 lv_timer_set_period(s_timer, kIdleTickMs);
             }
         } else {
-            app_registry_leave_idle_display();   // DISPON + 背光 + 恢复刷新 + 拿回锁
+            app_registry_leave_idle_display();   // 内部会把背光重新置 100
+            // 必须同步:否则下面 bl(false) != s_bl_on(false) 会跳过关背光,
+            // SCR_SLEEP → SCR_DIM 就变成"面板醒了、背光还亮着"。
+            s_bl_on = true;
             if (!app_registry_is_display_idle() && s_timer) {
                 lv_timer_set_period(s_timer, kTickMs);
             }
@@ -122,11 +125,6 @@ void set_screen(bool on) { apply_screen(on ? SCR_ON : SCR_SLEEP); }
 // 闪烁的暗相:只关背光,面板保持上电,下一帧几乎是即时的。
 void set_screen_dim(void) { apply_screen(SCR_DIM); }
 
-// 查看窗内不熄屏,过窗才按排程走。(必须放在 set_screen 之后:它内部会调。)
-void dim_if_due(void) {
-    if (esp_timer_get_time() < s_peek_until_us) return;
-    set_screen(false);
-}
 
 lv_obj_t *make_label(const char *text, const lv_font_t *font, uint32_t color,
                      int y, int h) {
@@ -178,6 +176,19 @@ void refresh_battery() {
     if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
     ui_pixel_battery_set(&s_battery, bsp_battery_soc());
     s_battery_updated_us = now;
+}
+
+// 暗段到了:查看窗内就显示"现在几点"(否则用户按键只看到几分钟前的定格画面),
+// 窗外就按排程熄屏。放在 refresh_battery 之后,因为两条路都要刷电量。
+void peek_or_dim(int32_t tod) {
+    if (esp_timer_get_time() >= s_peek_until_us) {
+        set_screen(false);
+        return;
+    }
+    set_readout_time(tod);
+    set_caption("现在是");
+    refresh_battery();
+    set_screen(true);
 }
 
 void end_session(const char *reason) {
@@ -285,13 +296,13 @@ void render() {
             set_caption("现在是");
             set_screen(true);
         } else if (segment < 10) {
-            dim_if_due();
+            peek_or_dim(tod);
         } else if (segment < 15) {
             set_readout_remaining(tod);
             set_caption("距 7:15 还有");
             set_screen(true);
         } else {
-            dim_if_due();
+            peek_or_dim(tod);
         }
         refresh_battery();
         return;
@@ -299,12 +310,12 @@ void render() {
 
     // 5 分钟 / 1 分钟节奏:每次触发亮 10 秒,前 5 秒时间,后 5 秒倒计时。
     if (s_session.last_fire_tod < 0) {
-        dim_if_due();
+        peek_or_dim(tod);
         return;
     }
     const uint64_t elapsed = now - s_session.last_fire_us;
     if (elapsed >= kShowTotalUs) {
-        dim_if_due();
+        peek_or_dim(tod);
         return;
     }
     if (elapsed < kShowTimeUs) {
@@ -329,6 +340,7 @@ void begin_session() {
     // "进入提醒功能时立刻提醒一次"。
     school_alarm_begin(&s_session.core, tod);
     app_registry_set_screen_timeout(0);  // 会话自己控制亮灭,别让系统抢先熄屏
+    s_peek_until_us = 0;
     set_screen(true);
     ESP_LOGI(kTag, "session begin at %02d:%02d:%02d", (int)(tod / 3600),
              (int)(tod % 3600 / 60), (int)(tod % 60));
@@ -401,6 +413,7 @@ void stop() {
     offline_voice_stop();
     s_session.active = false;
     s_pending_begin = false;
+    s_peek_until_us = 0;   // 别让上一次的查看窗把刚打开的新界面灭掉
     // 面板若还停在 SLPIN,先叫醒再拆界面 —— 否则删除 screen 产生的 flush 会丢。
     apply_screen(SCR_ON);
     if (s_timer) {
@@ -425,10 +438,9 @@ void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
     if (!bsp_lvgl_lock(300)) return;
     if (s_screen) {
         // 真暗期间按任意键先点亮:面板处于 SLPIN,要先 DISPON 才能看到内容。
-        // 上学提醒的节拍是自动的,按键不延长展示窗 —— 下一个 tick 照常按排程走;
-        // 这里的交互主要是"长按确定退出",不是"查看时间"。
-        // 背光灭着就点亮,并给 3 秒查看窗 —— 否则紧接着的 render() 会按排程
-        // 立刻把屏关掉,用户只看到一次 120 ms 的 SLPOUT 白闪。
+        // 背光灭着就点亮,并给 3 秒查看窗。没有这个窗的话,紧接着的 render()
+        // 会按排程立刻把屏关掉,用户只看到一次 120 ms 的 SLPOUT 白闪。
+        // 窗内 render() 走 peek_or_dim():显示当前时间,而不是几分钟前的定格画面。
         if (!s_bl_on) {
             s_peek_until_us = esp_timer_get_time() + kPeekUs;
             apply_screen(SCR_ON);
