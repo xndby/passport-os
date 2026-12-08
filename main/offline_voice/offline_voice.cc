@@ -66,6 +66,7 @@ uint8_t s_clip_count;
 BankEntry s_entries[kMaxClips];
 bool s_bank_checked;
 TaskHandle_t s_task;
+bool s_creating;     // 已有 caller 在 xTaskCreate,别人别再建第二个 worker
 Request s_request;
 std::atomic<uint32_t> s_generation{0};
 std::atomic<bool> s_busy{false};
@@ -114,8 +115,13 @@ bool ensure_bank() {
     for (unsigned i = 0; i < header.clips; ++i) {
         const uint32_t samples = s_entries[i].samples;
         if (!samples) continue;
+        // 每 1600 样本一块、每块自带 4 字节头。之前按"整段只有一块"算
+        // (只加一个 ADPCM_HEADER_BYTES),对 9 块的片段会少算 32 字节。
+        // 现在总量只差几十字节看不出来,但语音库一旦扩容把末尾推到 64 KB
+        // 页边界附近,mmap 就会短一截,解最后一块时越界读。
+        const uint32_t blocks = (samples + ADPCM_BLOCK_SAMPLES - 1) / ADPCM_BLOCK_SAMPLES;
         const uint32_t end = header.data_offset + s_entries[i].offset +
-                             ADPCM_HEADER_BYTES + samples / 2;
+                             blocks * ADPCM_HEADER_BYTES + samples / 2;
         if (end > payload_end) payload_end = end;
     }
     if (payload_end > part->size) {
@@ -256,20 +262,29 @@ bool offline_voice_say(const voice_clip_t *clips, unsigned count) {
     const uint32_t generation = s_generation.fetch_add(1) + 1;
     s_request.generation = generation;
     TaskHandle_t handle = s_task;
-    const bool create = handle == nullptr;
+    // 只有第一个 caller 拿到"创建权"。两条播报请求几乎同时到达时,如果都看到
+    // s_task == nullptr 就各自 xTaskCreate,会拉出两个 worker 抢同一个 codec。
+    const bool create = handle == nullptr && !s_creating;
+    if (create) s_creating = true;
     xSemaphoreGive(mutex());
 
     if (create) {
         // 优先级 5:与 ui_sfx 同档,高于 LVGL(4),低于按键轮询(6)。
-        if (xTaskCreate(worker, "offline_voice", 3584, nullptr, 5, &handle) != pdPASS) {
+        // 注意不能在持锁时创建:新任务优先级可能高于调用者,它一启动就去抢
+        // 同一把锁,会把创建者自己锁死。
+        const BaseType_t rc = xTaskCreate(worker, "offline_voice", 3584, nullptr, 5, &handle);
+        xSemaphoreTake(mutex(), portMAX_DELAY);
+        s_task = rc == pdPASS ? handle : nullptr;
+        s_creating = false;
+        xSemaphoreGive(mutex());
+        if (rc != pdPASS) {
             s_failed.fetch_add(1);
             ESP_LOGW(kTag, "no memory for voice task");
             return false;
         }
-        xSemaphoreTake(mutex(), portMAX_DELAY);
-        s_task = handle;
-        xSemaphoreGive(mutex());
     }
+    // 拿到句柄就敲一下。没有句柄说明别人正在创建:request 里已经是最新的句子,
+    // 它建好后的那一次 notify 会把最新内容带走,这里不用等。
     if (handle) xTaskNotifyGive(handle);
     return true;
 }

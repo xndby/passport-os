@@ -72,6 +72,10 @@ void power_boot_check(void) {
     // Boot already took ~0.3 s of the hold; ask for another 0.8 s.
     for (int i = 0; i < 40; ++i) {
         if (gpio_get_level(kWakePin)) {
+            // 接定时深睡后这里必须改道:裸调 sleep_now() 只挂 GPIO 唤醒,会把
+            // sleep_schedule 算出的 RTC 定时器丢掉 —— 用户误触一下 UP,当晚
+            // 06:30 的自动醒来就没了。到时候统一收口到
+            // power_enter_deep_sleep(),由它每次入睡前重算并同时注册两个唤醒源。
             ESP_LOGI(kTag, "Wake key released early; back to sleep");
             sleep_now();
         }

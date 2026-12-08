@@ -41,10 +41,16 @@ bool do_refresh(int wait_ms) {
 
     auto &wifi = WifiManager::GetInstance();
     const int64_t before = home_clock_last_sync();
-    wifi.StartStation();
+    // 已经在线 = 还有别的持有者(小智对话、听书、电台正在用)。这时只借它的
+    // 连接跑一次 SNTP,绝不能 StopStation —— 否则 8 小时对时一触发,前台正在
+    // 进行的语音对话就被静默断网了。只有"为了对时自己拉起来的连接"才由
+    // 自己关掉。
+    const bool owned = !wifi.IsConnected();
+    if (owned) wifi.StartStation();
 
     bool ok = false;
-    for (int waited = 0; waited < wait_ms; waited += kPollStepMs) {
+    int waited = 0;
+    for (; waited < wait_ms; waited += kPollStepMs) {
         // SNTP 需要 lwIP 就绪;连上再起,避免解析器空转。
         if (wifi.IsConnected()) home_clock_start();
         vTaskDelay(pdMS_TO_TICKS(kPollStepMs));
@@ -55,9 +61,9 @@ bool do_refresh(int wait_ms) {
     }
 
     home_clock_stop();
-    wifi.StopStation();
-    ESP_LOGI(kTag, "refresh %s after %d ms (last_sync=%lld)", ok ? "ok" : "timeout", wait_ms,
-             (long long)home_clock_last_sync());
+    if (owned) wifi.StopStation();
+    ESP_LOGI(kTag, "refresh %s after %d ms (last_sync=%lld, wifi %s)", ok ? "ok" : "timeout",
+             waited, (long long)home_clock_last_sync(), owned ? "owned" : "borrowed");
     return ok;
 }
 

@@ -1,7 +1,6 @@
 #include "launcher/app_registry.h"
 #include "launcher/timer_resume.h"
 #include "bsp_memory.h"
-#include "bsp_memory.h"
 #include "lwip/sockets.h"
 #include "launcher/launcher.h"
 #include "launcher/wifi_setup.h"
@@ -197,6 +196,25 @@ std::atomic<int64_t> s_last_activity_us{0};
 std::atomic<uint16_t> s_screen_timeout_seconds{60};
 // 诊断:熄屏时保留 PM 锁,避免 light sleep 掐断 USB-Serial/JTAG 控制台。
 std::atomic<bool> s_pm_hold{false};
+// 这把锁必须 acquire/release 严格成对:esp_pm_lock 内部是按引用计数的,
+// 同一个锁连 acquire 两次只 release 一次,计数永远不回零,芯片就再也不进
+// light sleep。'Z' 诊断开关正好会打破这个配对(熄屏时不还锁,唤醒时却照旧
+// 再 acquire),所以用一个状态位把两端钉死。只在持 LVGL 锁的路径上改。
+bool s_display_lock_held = false;
+
+void display_lock_acquire(void) {
+    if (!s_display_awake_lock || s_display_lock_held) return;
+    esp_pm_lock_acquire(s_display_awake_lock);
+    s_display_lock_held = true;
+}
+
+// force=true 用于"关掉 'Z' 且屏幕已经熄了"这种必须立刻把锁还回去的场合。
+void display_lock_release(bool force) {
+    if (!s_display_awake_lock || !s_display_lock_held) return;
+    if (!force && s_pm_hold.load(std::memory_order_acquire)) return;
+    esp_pm_lock_release(s_display_awake_lock);
+    s_display_lock_held = false;
+}
 
 // 长按 OK 强制返回标志
 bool s_ok_long_triggered = false;
@@ -336,7 +354,7 @@ void app_registry_init(void) {
     ESP_LOGI(TAG, "Initializing app registry with %u apps...", (unsigned)s_app_list_count);
     if (!s_switch_mutex) s_switch_mutex = xSemaphoreCreateRecursiveMutex();
     if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "display_on", &s_display_awake_lock) == ESP_OK)
-        esp_pm_lock_acquire(s_display_awake_lock);
+        display_lock_acquire();
     bsp_lvgl_lock(-1);
     lv_display_add_event_cb(lv_display_get_default(), display_refresh_guard, LV_EVENT_REFR_REQUEST, nullptr);
     lv_display_add_event_cb(lv_display_get_default(), display_refresh_guard, LV_EVENT_FLUSH_START, nullptr);
@@ -508,6 +526,16 @@ void app_registry_process_pending_switch(void) {
     if (target != APP_ID_COUNT) app_registry_switch_to(target);
 }
 
+void app_registry_request_switch(passport_app_id_t id) {
+    if (id >= APP_ID_COUNT) return;
+    // 只登记目标,真正切换由 input 任务(9 KB 栈)在下一轮 process_pending_switch
+    // 里执行。app_registry_switch_to() 会同步 stop 旧 App、可能触发 clean_launch
+    // 软重启、再建一整棵 LVGL 树,sys_mon(2.5 KB 栈)或 LVGL 回调里调用会直接
+    // 栈溢出。失败也没关系:目标留在 s_pending_target 里,下一轮会重试。
+    s_pending_target.store(id);
+    ESP_LOGI(TAG, "Switch to %d requested; deferred to the input task", (int)id);
+}
+
 void app_registry_complete_setup(void) {
     SwitchGuard guard;
     if (!guard.try_take()) return;
@@ -536,7 +564,7 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
             // 恢复 LVGL 刷新并补一次整屏重绘(睡眠期间的刷屏被面板丢弃过)。
             wake_gate_arm(&s_wake_gate);
             if (!bsp_lvgl_lock(500)) return;
-            if (s_display_awake_lock) esp_pm_lock_acquire(s_display_awake_lock);
+            display_lock_acquire();
             bsp_display_power(true);
             bsp_display_backlight(100);
             s_screen_on.store(true, std::memory_order_release);
@@ -702,9 +730,7 @@ void app_registry_tick(void) {
             if (refr) lv_timer_pause(refr);
             s_screen_on.store(false, std::memory_order_release);
             // 诊断口:面板已经睡,但如果还要用串口验收,就别把 PM 锁还回去。
-            if (s_display_awake_lock && !s_pm_hold.load(std::memory_order_acquire)) {
-                esp_pm_lock_release(s_display_awake_lock);
-            }
+            display_lock_release(false);
             bsp_lvgl_unlock();
             ESP_LOGI(TAG, "Screen blanked after %u seconds", (unsigned)timeout);
         }
@@ -735,7 +761,7 @@ bool app_registry_wake_for_notice(void) {
     if (s_building_target.load() || s_pending_target.load() != APP_ID_COUNT ||
         s_handoff_screen || !lv_screen_active()) return false;
     if (!s_screen_on.load(std::memory_order_acquire)) {
-        if (s_display_awake_lock) esp_pm_lock_acquire(s_display_awake_lock);
+        display_lock_acquire();
         bsp_display_power(true);
         bsp_display_backlight(100);
         s_screen_on.store(true, std::memory_order_release);
@@ -765,6 +791,9 @@ bool app_registry_background_idle(void) {
 
 void app_registry_set_pm_hold(bool on) {
     s_pm_hold.store(on, std::memory_order_release);
+    // 关掉诊断开关时面板可能正熄着:那把被故意留住的锁要当场补还,
+    // 否则芯片永远停在 light sleep 之外(表现为"关了 'Z' 也不省电")。
+    if (!on && !s_screen_on.load(std::memory_order_acquire)) display_lock_release(true);
 }
 
 void app_registry_log_display_state(void) {

@@ -274,7 +274,10 @@ static void system_monitor_task(void *arg) {
                 app_registry_wake_for_notice();
                 bsp_lvgl_unlock();
             }
-            app_registry_switch_to(APP_ID_SCHOOL_ALARM);
+            // 这里只登记目标。sys_mon 的栈只有 2.5 KB,而 switch_to() 要 stop 旧
+            // App、可能 clean_launch 软重启、再建整棵 LVGL 树 —— 在这么小的栈上
+            // 跑会溢出。真正的切换交给 input 任务(9 KB)在下一轮执行。
+            app_registry_request_switch(APP_ID_SCHOOL_ALARM);
         }
         if (app_registry_get_active() == APP_ID_LAUNCHER && app_registry_screen_is_on()) {
             bsp_lvgl_lock(-1);
@@ -340,7 +343,9 @@ static void handle_serial_command(int c) {
     }
     // 诊断:打印"下一次该醒的时刻"。执行层还没上线(见 firmware/deep-sleep-design.md),
     // 这条命令让它可以在不真的睡觉的前提下先核对排程。
-    if (c == 'L') {
+    // 用 'q'(query)而不是 'L':'L' 已经被下面的"模拟长按 OK"占着,占了就变成
+    // 永远执行不到的死分支。
+    if (c == 'q') {
         if (!home_clock_valid()) {
             ESP_LOGW(TAG, "[SerialCmd] sleep plan: clock not calibrated");
         } else {

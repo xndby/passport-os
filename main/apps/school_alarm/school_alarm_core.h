@@ -86,6 +86,9 @@ void school_alarm_begin(school_alarm_state_t *s, int32_t tod);
 school_alarm_trigger_t school_alarm_poll(school_alarm_state_t *s, int32_t tod);
 
 // 语音文案。返回写入长度(snprintf 语义)。buf 可为 NULL 用于取长度。
+// 播报文案的参考实现。固件实际用 offline_voice/voice_lines.c 拼语音片段，
+// 不调用这里；保留它是因为 tests/test_school_alarm.c 用它锁住四句文案的措辞
+// （改措辞时先在测试里改，再去改片段表）。
 size_t school_alarm_voice_text(school_alarm_trigger_t kind, int32_t tod,
                                char *buf, size_t cap);
 

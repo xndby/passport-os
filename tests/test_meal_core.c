@@ -76,10 +76,21 @@ int main(void) {
         meal_state_t s = MEAL_STATE_INITIALIZER;
         meal_begin(&s);
         int32_t m = 0;
-        assert(meal_poll(&s, 20 * 60 + 30, &m) == MEAL_EVENT_REMIND && m == 10);
-        // 下一次进来已过 27 分钟:只报当前这一分钟(22),不会补 15/20/24 等。
-        assert(meal_poll(&s, 27 * 60, &m) == MEAL_EVENT_REMIND && m == 22);
+        // 一次跳到 20 分 30 秒:报"现在 20 分钟",而不是"错过的 10 分钟"。
+        assert(meal_poll(&s, 20 * 60 + 30, &m) == MEAL_EVENT_REMIND && m == 20);
+        // 再来已过 27 分钟:报 27,不补 15/20/22/24/26。
+        assert(meal_poll(&s, 27 * 60, &m) == MEAL_EVENT_REMIND && m == 27);
         assert(s.next_min == 28);
+    }
+
+    // ---- 一次跳到 29 分钟(需求:这一分钟不提醒)----
+    {
+        meal_state_t s = MEAL_STATE_INITIALIZER;
+        meal_begin(&s);
+        int32_t m = 0;
+        assert(meal_poll(&s, 29 * 60, &m) == MEAL_EVENT_NONE && m == 0);
+        assert(s.next_min == 30);            // 档位吃掉,不重复触发
+        assert(meal_poll(&s, 30 * 60, &m) == MEAL_EVENT_REMIND && m == 30);
     }
 
     // ---- 用户停止后不再有任何事件 ----

@@ -34,6 +34,10 @@ passport_app_id_t app_registry_take_clean_launch(void);
 
 // 切换前台应用（若传入 APP_ID_LAUNCHER 则返回主菜单）
 void app_registry_switch_to(passport_app_id_t id);
+// 只登记目标，由 input 任务在下一轮执行。sys_mon（2.5 KB）、LVGL 回调、LVGL
+// 定时器这类小栈上下文必须走这条，绝不能直接调 app_registry_switch_to()：
+// 它会同步 stop 旧 App、可能触发 clean_launch 软重启、再建整棵 LVGL 树。
+void app_registry_request_switch(passport_app_id_t id);
 // Run from the input task's full-size stack, never from sys_mon or LVGL.
 void app_registry_process_pending_switch(void);
 // Phone setup's background completion must not override a user shortcut.

@@ -44,11 +44,15 @@ meal_event_t meal_poll(meal_state_t *s, int32_t elapsed_sec, int32_t *out_min) {
     const int32_t minute = elapsed_sec / 60;
     if (minute < s->next_min) return MEAL_EVENT_NONE;
 
-    // 只报当前这一分钟,不补播之前错过的(设备可能刚醒,不要连珠炮)。
-    const int32_t fired_min = s->next_min;
     s->next_min = meal_next_reminder_min(minute);
+    // 29 分钟按需求不提醒。跳跃正好落在这一分钟时只推进档位、不出声。
+    if (minute == 29) return MEAL_EVENT_NONE;
+
+    // 只报当前这一分钟,不补播之前错过的(设备可能刚从深睡醒来,不要连珠炮)。
+    // 报的是"现在实际吃了几分钟",不是"刚跨过的那个档位":一次跨过多档时,
+    // 报 10 分钟是错的(实际已经 20 分钟了)。
     if (s->fired < 0xFF) s->fired++;
-    if (out_min) *out_min = fired_min;
+    if (out_min) *out_min = minute;
     return MEAL_EVENT_REMIND;
 }
 

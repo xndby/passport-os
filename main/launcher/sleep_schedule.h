@@ -23,7 +23,7 @@ extern "C" {
 
 typedef enum {
     SLEEP_TARGET_NONE = 0,
-    SLEEP_TARGET_SCHOOL,        // 工作日 06:28(为 06:30 上学提醒做准备)
+    SLEEP_TARGET_SCHOOL,        // 工作日 06:30(上学提醒进窗口的时刻)
     SLEEP_TARGET_MEAL_NOON,     // 周末 12:00 吃饭催促
     SLEEP_TARGET_MEAL_EVENING,  // 每天 17:45 吃饭催促
 } sleep_target_t;

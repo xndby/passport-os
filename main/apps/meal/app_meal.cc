@@ -151,7 +151,13 @@ void add_record(bool stopped_by_user) {
 }
 
 void build_records_screen() {
-    if (s_records_screen) return;
+    // 每次进来都重建:记录条数和内容都会变,缓存旧树会让"同一次进应用里第二次
+    // 吃饭"看到的还是上一轮那份列表。重建成本只有十个 label,不值得为它做失效跟踪。
+    if (s_records_screen) {
+        if (s_active_screen == s_records_screen) s_active_screen = nullptr;
+        lv_obj_delete(s_records_screen);
+        s_records_screen = nullptr;
+    }
     s_records_screen = lv_obj_create(nullptr);
     ui_pixel_background(s_records_screen);
     lv_obj_t *top = ui_pixel_top_bar(s_records_screen);
@@ -378,6 +384,11 @@ void stop() {
     s_active_screen = nullptr;
     s_battery = {};
     s_session.active = false;
+    // 必须一起清:render() 用 "!active && phase_deadline_us" 判断"还在总结页",
+    // 留着旧值会让二次进入时的首帧直接跳过重绘,15 秒后被硬切到记录页。
+    s_session.phase_deadline_us = 0;
+    s_session.last_minute = 0;
+    s_pending_begin = false;
     // 会话中把息屏权扣成 0(自己控制亮灭),退出时还给系统。
     app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
     set_backlight(true);
@@ -395,13 +406,16 @@ bool on_back() {
 }
 
 void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
-    (void)button;
     if (event != BTN_EVT_PRESS && event != BTN_EVT_CLICK) return;
+    if (!bsp_lvgl_lock(300)) return;
     // 卡片进来是"待命"页:按一下确定就开始计时(长按确定在会话中是停止)。
-    if (event == BTN_EVT_CLICK && !s_session.active && !s_session.phase_deadline_us) {
+    // 必须限定 OK 键 —— 否则在待命页按 UP/DOWN 翻一下就把计时打开了。
+    // 放在锁内:begin_session() 虽然不动 LVGL 对象,但它改的会话状态和 tick
+    // 共用,收进同一把锁里省得再去想顺序。
+    if (event == BTN_EVT_CLICK && button == BSP_BTN_OK && !s_session.active &&
+        !s_session.phase_deadline_us) {
         begin_session();
     }
-    if (!bsp_lvgl_lock(300)) return;
     if (s_screen) {
         // 暗屏期间按任意键先点亮:提醒的"熄屏"只是关背光,系统仍认为屏幕亮着。
         if (!s_backlight_on) set_backlight(true);

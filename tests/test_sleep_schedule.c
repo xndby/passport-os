@@ -49,7 +49,7 @@ int main(void) {
     assert(sleep_schedule_weekday(local_epoch(2026, 12, 12, 9, 0, 0), TZ_CN) == 6);  // 周六
     assert(sleep_schedule_weekday(local_epoch(2026, 12, 13, 9, 0, 0), TZ_CN) == 0); // 周日
 
-    // 周二凌晨 02:00:最近的是当天 06:28 的上班提醒(4h28m 之后),单次睡满 15 分钟。
+    // 周二凌晨 02:00:最近的是当天 06:30 的上班提醒(4h30m 之后),单次睡满 15 分钟。
     expect(local_epoch(2026, 12, 8, 2, 0, 0), SLEEP_TARGET_SCHOOL,
            local_epoch(2026, 12, 8, 6, 30, 0), 900);
 
@@ -100,7 +100,7 @@ int main(void) {
         assert(p.sleep_sec == 300 && p.target == SLEEP_TARGET_SCHOOL);
     }
 
-    // 负时区(UTC-5)也要落在本地 06:28。
+    // 负时区(UTC-5)也要落在本地 06:30。
     {
         const int32_t tz = -5 * 3600;
         const int64_t now = days_from_civil(2026, 12, 8) * 86400 + 0 - tz;  // 本地 00:00

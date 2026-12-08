@@ -5,8 +5,12 @@ phy_init, data, phy,     0xf000,   0x1000,
 factory,  app,  factory, 0x10000,  0x400000,
 cardid,   data, nvs,     0x410000, 0x4000,
 storage,  data, spiffs,  0x420000, 0x200000,
-# 离线语音库(2026-12-07):app 分区只剩 ~68 KB,装不下 144 KB 语音素材。
-# 这里用的是 storage 之后、永久 Recovery(0x700000)之前的 896 KB 空闲尾部;
-# 与 cardid/storage/recovery 都不重叠,也不影响这两块受保护区域的布局。
+# 离线语音库(2026-12-07)。独立只读分区,不占 app 的 4 MB。
+# 注:当初动手的理由写的是"app 分区只剩 ~68 KB、装不下 144 KB 语音素材"——那个
+# 数字是错的。实测 app 镜像 3,664,745 B / 分区 4,194,304 B,余量 517 KB,语音库
+# 放得进 app。保留独立分区的真实好处是:语音库可单独烧录替换而不重烧整机、
+# 不占 app 余量,而且可以 esp_partition_mmap 零拷贝解码。
+# 位置用 storage 之后、永久 Recovery(0x700000)之前的 896 KB 空闲尾部,
+# 与 cardid/storage/recovery 都不重叠。
 # 内容由 tools/gen_voice_clips.py 生成,烧录见 tools/flash_device.py --voice。
 voice,    data, 0x99,    0x620000, 0x0e0000,
