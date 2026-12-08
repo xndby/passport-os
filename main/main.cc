@@ -311,6 +311,13 @@ static void handle_serial_command(int c) {
     // 一次 UP 就等于"早上按键唤醒",整场会照排程跑。
     //   'C' = 周二 06:29(息屏后唤醒落在 06:30,进窗口即第一次提醒)
     //   'c' = 周二 07:10(唤醒落在 07:11,循环段 + 07:15 收尾闪烁)
+    // 'E' = 同一天 17:50(晚饭窗口内),用来验收"在窗口里按键唤醒自动进入吃饭计时"。
+    if (c == 'E') {
+        time_sync_set_epoch(1796723400LL);  // 2026-12-08 17:50:00 +08
+        ESP_LOGI(TAG, "[SerialCmd] clock forced to 2026-12-08 17:50 +08 (settimeofday=%s)",
+                 time(nullptr) > 1700000000LL ? "ok" : "failed");
+        return;
+    }
     if (c == 'C' || c == 'c') {
         const int64_t epoch = (c == 'C') ? 1796682540LL : 1796685000LL;
         time_sync_set_epoch(epoch);
