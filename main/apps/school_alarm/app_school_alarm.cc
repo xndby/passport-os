@@ -41,7 +41,10 @@ constexpr uint64_t kShowTotalUs = 10000000ULL;
 constexpr uint64_t kExitDelayUs = 10000000ULL;
 // 7:10-7:15 的亮灭循环周期:亮(时间)5s - 灭 5s - 亮(倒计时)5s - 灭 5s。
 constexpr int32_t kLoopPeriodSec = 20;
-constexpr uint32_t kTickMs = 100;
+constexpr uint32_t kTickMs = 100;       // 亮屏节拍:7:15 收尾要 0.5 s 闪烁精度
+// 真暗时的节拍。refr timer 已被 app_registry 暂停,所以它就是 taskLVGL 的
+// 唤醒上限。节拍的最小粒度是 5 s,1 s 足够。
+constexpr uint32_t kIdleTickMs = 1000;
 
 struct Session {
     school_alarm_state_t core;
@@ -54,7 +57,6 @@ struct Session {
 Session s_session = {{-1, -1, 0, false, false}, 0, -1, 0, false};
 bool s_pending_begin;
 bool s_waiting_clock;  // 唤醒时时钟不可信,等对时后再判定
-bool s_backlight_on = true;
 uint16_t s_prev_timeout;
 
 lv_obj_t *s_screen;
@@ -78,13 +80,36 @@ bool local_time(int32_t *tod, int *hour, int *minute, int *wday) {
     return true;
 }
 
-void set_screen(bool on) {
-    if (on == s_backlight_on) return;
-    s_backlight_on = on;
-    // 只动背光:面板保持上电,唤醒是瞬时的,不需要 SLPOUT 的 120 ms 稳定等待。
-    // 真正的深睡省电(定时醒来再亮屏)留给"最省电"那条独立改造。
-    bsp_display_backlight(on ? 100 : 0);
+// 屏幕三态。吃饭计时只有"亮/真暗"两态;这里多一个"只关背光"的中间态,
+// 因为 7:15 收尾是 0.5 s 一次闪烁 —— 每次都 DISPOFF/DISPON 的话,光 SLPOUT
+// 的 120 ms 稳定等待就吃掉四分之一周期,肉眼看就是黑屏插入。
+enum screen_state_t { SCR_ON, SCR_DIM, SCR_SLEEP };
+
+void apply_screen(screen_state_t want) {
+    // 依据是注册表的实际状态,不是本地镜像 —— enter/leave 都可能因为拿不到
+    // LVGL 锁而直接返回,用镜像判断会永久失步。
+    const bool want_sleep = (want == SCR_SLEEP);
+    const bool sleeping = app_registry_is_display_idle();
+    if (want_sleep != sleeping) {
+        if (want_sleep) {
+            app_registry_enter_idle_display();   // DISPOFF/SLPIN + 停刷新 + 还 PM 锁
+            if (app_registry_is_display_idle() && s_timer) {
+                lv_timer_set_period(s_timer, kIdleTickMs);
+            }
+        } else {
+            app_registry_leave_idle_display();   // DISPON + 背光 + 恢复刷新 + 拿回锁
+            if (!app_registry_is_display_idle() && s_timer) {
+                lv_timer_set_period(s_timer, kTickMs);
+            }
+        }
+    }
+    bsp_display_backlight(want == SCR_ON ? 100 : 0);
 }
+
+// 亮 / 真暗(和吃饭计时 set_display() 同一套语义)
+void set_screen(bool on) { apply_screen(on ? SCR_ON : SCR_SLEEP); }
+// 闪烁的暗相:只关背光,面板保持上电,下一帧几乎是即时的。
+void set_screen_dim(void) { apply_screen(SCR_DIM); }
 
 lv_obj_t *make_label(const char *text, const lv_font_t *font, uint32_t color,
                      int y, int h) {
@@ -130,6 +155,8 @@ void set_date_line(bool clock_valid) {
 }
 
 void refresh_battery() {
+    // 面板睡着时不刷:刷了看不见,每次还是 SPI 活动,会污染按键 ADC 读数。
+    if (app_registry_is_display_idle()) return;
     const uint64_t now = esp_timer_get_time();
     if (s_battery_updated_us && now - s_battery_updated_us < 5000000ULL) return;
     ui_pixel_battery_set(&s_battery, bsp_battery_soc());
@@ -141,7 +168,11 @@ void end_session(const char *reason) {
     s_session.active = false;
     s_session.final_deadline_us = 0;
     offline_voice_stop();
-    set_screen(false);
+    // 会话一结束就退出"暗屏待命",把面板交回注册表:停在 idle 里会和
+    // s_screen_on 打架(注册表以为是亮的,应用以为是睡的),60 秒后系统息屏时
+    // 两边状态就对不上了。这里只关背光、保留画面,超时到了再由系统 DISPOFF。
+    app_registry_leave_idle_display();
+    bsp_display_backlight(0);
     // 会话结束就把息屏权还给系统:空闲时按设置里的超时自动熄屏。
     app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
     ESP_LOGI(kTag, "session ended (%s); firings=%u", reason,
@@ -219,7 +250,8 @@ void render() {
     if (phase == SCHOOL_ALARM_PHASE_FINAL) {
         set_readout_time(tod);
         set_caption("已经 7:15 了");
-        set_screen(((now / 500000ULL) & 1) == 0);  // 0.5 秒闪一次
+        // 0.5 秒闪一次:亮相全亮,暗相只关背光(不睡面板),否则每帧都要等 120 ms。
+        if (((now / 500000ULL) & 1) == 0) set_screen(true); else set_screen_dim();
         if (s_session.final_deadline_us && now >= s_session.final_deadline_us) {
             end_session("final done");
         }
@@ -329,6 +361,9 @@ void start() {
     }
     render();
     s_timer = lv_timer_create(tick, kTickMs, nullptr);
+    // render() 可能已经把面板送进待命(会话中途进来且刚好在展示窗外),timer
+    // 建好之后补一次节拍同步,别让它带着 100 ms 的心跳睡下去。
+    if (s_timer && app_registry_is_display_idle()) lv_timer_set_period(s_timer, kIdleTickMs);
     ESP_LOGI(kTag, "started; active=%d timeout=%u heap=%u", (int)s_session.active,
              (unsigned)app_registry_get_screen_timeout(), (unsigned)esp_get_free_heap_size());
     bsp_lvgl_unlock();
@@ -339,6 +374,8 @@ void stop() {
     offline_voice_stop();
     s_session.active = false;
     s_pending_begin = false;
+    // 面板若还停在 SLPIN,先叫醒再拆界面 —— 否则删除 screen 产生的 flush 会丢。
+    apply_screen(SCR_ON);
     if (s_timer) {
         lv_timer_delete(s_timer);
         s_timer = nullptr;
@@ -351,8 +388,6 @@ void stop() {
     s_battery = {};
     // 会话中被切走(用户长按返回):把息屏权还给系统,别让 0 秒超时跟着跑。
     app_registry_set_screen_timeout(s_prev_timeout ? s_prev_timeout : 60);
-    bsp_display_backlight(100);
-    s_backlight_on = true;
     ESP_LOGI(kTag, "stopped");
     bsp_lvgl_unlock();
 }
@@ -362,9 +397,10 @@ void on_key(uint8_t button, app_btn_event_t event, uint16_t) {
     if (event != BTN_EVT_PRESS && event != BTN_EVT_CLICK) return;
     if (!bsp_lvgl_lock(300)) return;
     if (s_screen) {
-        // 提醒的"熄屏"只是背光关闭,系统仍认为屏幕亮着,所以按键不会走
-        // 注册表的唤醒分支。这里补一句:暗屏期间按任意键先点亮。
-        if (!s_backlight_on) set_screen(true);
+        // 真暗期间按任意键先点亮:面板处于 SLPIN,要先 DISPON 才能看到内容。
+        // 上学提醒的节拍是自动的,按键不延长展示窗 —— 下一个 tick 照常按排程走;
+        // 这里的交互主要是"长按确定退出",不是"查看时间"。
+        if (app_registry_is_display_idle()) set_screen(true);
         render();
     }
     bsp_lvgl_unlock();
