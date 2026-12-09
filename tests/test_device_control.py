@@ -20,6 +20,8 @@ prefix=r'''
 static const char *kNvsNamespace="system_prefs";
 static uint8_t s_volume=80,s_brightness=80;
 static uint16_t s_timeout=60;
+// settings_bootstrap() 会读 NVS 的 school_on 写回这个变量，桩里必须存在。
+static bool s_school_alarm=true;
 static std::atomic<int64_t> s_outdoor_until_us{0};
 static std::atomic<uint8_t> s_outdoor_restore{80};
 static int master_brightness=80;
