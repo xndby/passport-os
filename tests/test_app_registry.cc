@@ -2,29 +2,33 @@
 #include <cstring>
 #include "apps/school_alarm/school_alarm.h"
 #include "apps/meal/meal.h"
+#include "launcher/wake_router.h"
 #include "../main/launcher/app_registry.cc"
 #include "apps/netease/netease_controls.h"
 #include "launcher/ok_gesture.h"
 static int starts,stops,keys;
 static lv_obj_t *screens[APP_ID_COUNT]{};
 static int conversation_requests=0;
-// time_guard 会起 Wi-Fi + SNTP,注册表测试只关心"按键唤醒时是否触发检查"。
-// 上学提醒同样只关心"唤醒时是否请求进入"(提醒剧本由 test_voice_bank 覆盖)。
+// 注册表测试只关心"按键唤醒时是否通过 wake_router 路由并正确切换应用/保留唤醒门"。
+// wake_route_decide 的完整矩阵由 tests/test_wake_router.c 覆盖。
 static bool school_alarm_auto_enter=false;
 static int school_alarm_wake_calls=0;
-extern "C" school_alarm_wake_t school_alarm_on_wake(){
-  ++school_alarm_wake_calls;
-  return school_alarm_auto_enter?SCHOOL_ALARM_WAKE_ENTER:SCHOOL_ALARM_WAKE_NONE;
-}
-extern "C" void school_alarm_cancel_pending(){}
-// 吃饭催促:唤醒是否请求进入,同理只关心"请求"这件事本身。
 static bool meal_auto_enter=false;
 static int meal_wake_calls=0;
-extern "C" bool meal_on_wake(){++meal_wake_calls;return meal_auto_enter;}
-extern "C" void meal_cancel_pending(){}
 static int time_guard_wake_calls=0;
-void time_guard_on_wake(){++time_guard_wake_calls;}
-bool time_guard_refresh_blocking(uint32_t){return true;}
+extern "C" wake_decision_t wake_router_on_wake(wake_source_t, bool xiaozhi_shortcut, int active_id){
+ ++time_guard_wake_calls;
+ if(xiaozhi_shortcut) return WAKE_DECISION_NONE;
+ if(active_id!=APP_ID_SCHOOL_ALARM){
+  ++school_alarm_wake_calls;
+  if(school_alarm_auto_enter) return WAKE_DECISION_SCHOOL_ALARM;
+ }
+ if(active_id!=APP_ID_MEAL){
+  ++meal_wake_calls;
+  if(meal_auto_enter) return WAKE_DECISION_MEAL;
+ }
+ return WAKE_DECISION_NONE;
+}
 void xiaozhi_app_request_conversation(){
  assert(app_registry_get_active()==APP_ID_XIAOZHI);
  assert(screens[APP_ID_XIAOZHI]);

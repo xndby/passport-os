@@ -5,9 +5,7 @@
 #include "launcher/launcher.h"
 #include "launcher/wifi_setup.h"
 #include "launcher/wake_gate.h"
-#include "apps/school_alarm/school_alarm.h"
-#include "apps/meal/meal.h"
-#include "launcher/time_guard.h"
+#include "launcher/wake_router.h"
 #include "bsp_display.h"
 #include "bsp_button.h"
 #include "esp_log.h"
@@ -58,14 +56,16 @@ namespace {
 // 首页(APP_ID_HOME)**不在这里** —— 它是底座而非一张卡,改由
 // app_registry_get_by_id() 单独寻址,这样 switch_to(APP_ID_HOME) 才不会找不到而黑屏。
 // AI设备(AI设备/Codex 陪伴精灵)已于 2026-09-12 移除,见 docs/app-review-2026-09-12.md。
-// 2026-12-07 定制版:只保留 小智 / 听书 / 番茄时钟 / 设置。
+// 2026-12-07 定制版:只保留 小智 / 吃饭计时 / 听书 / 番茄时钟 / 设置。
 // 其余应用(广播/网易云/播客/语音/Muse/秒表/提醒/清单/俄罗斯方块/游戏/声跳)
 // 暂不从注册表暴露 —— 首页与切屏都不再出现,内部残留 id 由 switch_to() 守卫拦截。
+// 2026-12-09:吃饭计时提到第 2(紧跟小智)。它是需求 B4 保留的手动入口,
+// 使用频率高于听书/番茄,排在前面少按几下。
 const passport_app_t *s_apps[] = {
     &g_xiaozhi_app,
+    &g_meal_app,
     &g_audiobook_app,
     &g_pomodoro_app,
-    &g_meal_app,       // 吃饭计时:需求 B4 明确保留的手动入口
     &g_settings_app,   // 设置放最后(应用惯用收尾位置)
 };
 
@@ -594,30 +594,20 @@ void app_registry_dispatch_key(uint8_t btn, app_btn_event_t event, uint16_t mv) 
                 bsp_lvgl_unlock();
             }
             ESP_LOGI(TAG, "Screen woken up by key press");
-            // 2026-12-07 定制:每次按键唤醒亮屏后,检查上次对时是否超过 8h;
-            // 超龄则后台起一次 Wi-Fi + SNTP,完成即断网(不阻塞本次按键)。
-            time_guard_on_wake();
-            // 2026-12-07 定制(需求 4):工作日 6:30-7:15 之间按键唤醒亮屏,
-            // 直接进入上学提醒(该应用 start() 里会立刻触发第一次提醒)。
-            const school_alarm_wake_t alarm =
-                (!xiaozhi_shortcut && s_active_id.load() != APP_ID_SCHOOL_ALARM)
-                    ? school_alarm_on_wake() : SCHOOL_ALARM_WAKE_NONE;
-            if (alarm == SCHOOL_ALARM_WAKE_ENTER) {
+            // 统一唤醒路由:后台对时守卫 + 上学提醒(工作日 6:30-7:15) + 吃饭催促
+            // (周末 12:00-13:00 / 每天 17:45-18:45)。与深睡冷启动走同一套判定。
+            const wake_decision_t route = wake_router_on_wake(
+                WAKE_SRC_KEY_LIGHT, xiaozhi_shortcut, static_cast<int>(s_active_id.load()));
+            if (route == WAKE_DECISION_SCHOOL_ALARM) {
                 // 保留已布防的唤醒门:这次按键只是"点亮 + 进提醒",它的
                 // CLICK/RELEASE 尾巴不该落到提醒应用里。下一次 PRESS 才恢复输入。
                 app_registry_switch_to(APP_ID_SCHOOL_ALARM);
                 return;
             }
-            if (alarm == SCHOOL_ALARM_WAKE_NONE) school_alarm_cancel_pending();
-            // 吃饭催促:周末 12:00-13:00 / 每天 17:45-18:45。上学提醒没判中才轮到它,
-            // 两者窗口不重叠(6:30-7:15 vs 12:00- / 17:45-)。
-            const bool meal =
-                (!xiaozhi_shortcut && s_active_id.load() != APP_ID_MEAL) ? meal_on_wake() : false;
-            if (meal) {
+            if (route == WAKE_DECISION_MEAL) {
                 app_registry_switch_to(APP_ID_MEAL);
                 return;
             }
-            meal_cancel_pending();
             if (!xiaozhi_shortcut) return;
             s_wake_gate = {};
         }

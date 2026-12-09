@@ -35,6 +35,8 @@ idf_component_register(
         "launcher/power.cc"
         "launcher/deep_sleep.cc"
         "launcher/deep_audit.c"
+        "launcher/wake_router_core.c"
+        "launcher/wake_router.cc"
         "launcher/time_guard.cc"
         "launcher/system_overlay.cc"
         "fonts/buddy_font_16.c"

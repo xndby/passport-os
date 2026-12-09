@@ -56,6 +56,9 @@ python3 tests/test_esp_tls_connect.py
     tests/test_deep_audit.c main/launcher/deep_audit.c -o "$test_dir/deep-audit"
 "$test_dir/deep-audit"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
+    tests/test_wake_router.c main/launcher/wake_router_core.c -o "$test_dir/wake-router"
+"$test_dir/wake-router"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \
     tests/test_sleep_schedule.c main/launcher/sleep_schedule.c -o "$test_dir/sleep-schedule"
 "$test_dir/sleep-schedule"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Imain \

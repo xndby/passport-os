@@ -3,7 +3,9 @@
 #include "launcher/app_registry.h"
 #include "launcher/battery_guard.h"
 #include "launcher/deep_sleep.h"
+#include "launcher/settings.h"
 #include "launcher/system_overlay.h"
+#include "apps/home/home_clock.h"
 #include "apps/reminders/reminder_service.h"
 #include "ui_sfx.h"
 #include "bsp_audio.h"
@@ -127,8 +129,16 @@ void power_boot_check(void) {
              (long long)((esp_timer_get_time() - wake_us) / 1000));
 }
 
-void power_off(const char *message) {
-    ESP_LOGW(kTag, "Power off: %s", message ? message : "(silent)");
+namespace {
+
+// 关机时的产品规则:
+// - 低电量自动关机(allow_school_alarm=false):绝不挂定时唤醒,保护电芯不过放。
+// - 长按 OK 关机 / 睡眠定时关机(allow_school_alarm=true):只要设置里开启了上学
+//   提醒且当前时钟可信,仍保留工作日 06:30 的 RTC 定时唤醒;寒暑假关闭上学提醒
+//   或时钟不可信时,退化为纯 GPIO 深睡。
+[[noreturn]] void power_off_impl(const char *message, bool allow_school_alarm) {
+    ESP_LOGW(kTag, "Power off: %s (keep_alarm=%d)", message ? message : "(silent)",
+             allow_school_alarm ? 1 : 0);
     bsp_audio_set_master_volume(0);
     // Alarms ignore master volume; stop any ringing before shutting down.
     reminders::dismiss_for_navigation();
@@ -137,9 +147,18 @@ void power_off(const char *message) {
         show_notice(message, 0);
         vTaskDelay(pdMS_TO_TICKS(1800));
     }
+    const bool keep_timer = allow_school_alarm &&
+                            settings_get_school_alarm() &&
+                            home_clock_valid();
     // 之后的关断序列(电量计 / ES8311 / I2S / I2C / 面板 / 按键)全部由
     // power_enter_deep_sleep() 按固定顺序执行,不再在这里各做一半。
-    power_enter_deep_sleep(message ? message : "power off", false);
+    power_enter_deep_sleep(message ? message : "power off", keep_timer);
+}
+
+}  // namespace
+
+void power_off(const char *message) {
+    power_off_impl(message, true);
 }
 
 bool power_battery_tick(void) {
@@ -175,12 +194,17 @@ void power_hold(uint8_t stage) {
             s_hold_hint = true;
             show_notice("继续按住关机\n松开取消", 0);
             break;
-        case 2:
-            power_off("已关机\n按住上键 1 秒开机");
+        case 2: {
+            const bool keep = settings_get_school_alarm() && home_clock_valid();
+            power_off_impl(keep ? "已关机，6:30 自动提醒\n按住上键 1 秒开机"
+                                : "已关机\n按住上键 1 秒开机",
+                           true);
+        }
         case 4:
             // 定时关机(电台/有声书):调用方已经显示过自己的提示,这里不再提示。
-            power_off(nullptr);
+            power_off_impl(nullptr, true);
         default:
-            power_off("电量耗尽，已关机\n充电后按住上键开机");
+            // 电量耗尽自动关机:禁止挂 06:30 定时唤醒,防止过放伤电池。
+            power_off_impl("电量耗尽，已关机\n充电后按住上键开机", false);
     }
 }

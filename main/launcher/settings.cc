@@ -32,12 +32,13 @@ constexpr char kNvsNamespace[] = "system_prefs";
 constexpr uint8_t kVolumeStep = 10;
 constexpr uint8_t kBrightness[] = {20, 40, 60, 80, 100};
 constexpr uint16_t kTimeouts[] = {0, 15, 30, 60, 120, 300};
-constexpr size_t kRowCount = 9;
+constexpr size_t kRowCount = 10;
 
 uint8_t s_volume = 80;
 uint8_t s_brightness = 80;
 uint16_t s_timeout = 60;
 ui_theme_t s_theme = UI_THEME_CLASSIC;
+bool s_school_alarm = true;
 size_t s_selected = 0;
 bool s_volume_editing = false;
 lv_obj_t *s_screen;
@@ -76,6 +77,7 @@ void save_all() {
     if (result == ESP_OK) result = nvs_set_u16(handle, "timeout", s_timeout);
     if (result == ESP_OK) result = nvs_set_u8(handle, "theme", static_cast<uint8_t>(s_theme));
     if (result == ESP_OK) result = nvs_set_u8(handle, "key_sound", ui_sfx_enabled() ? 1 : 0);
+    if (result == ESP_OK) result = nvs_set_u8(handle, "school_on", s_school_alarm ? 1 : 0);
     if (result == ESP_OK) result = nvs_commit(handle);
     nvs_close(handle);
     if (result != ESP_OK) ESP_LOGW(kTag, "Failed to save settings: %s", esp_err_to_name(result));
@@ -96,7 +98,7 @@ void refresh_ui() {
         const size_t first = s_selected < 7 ? 0 : kRowCount - 7;
         lv_obj_set_flag(s_rows[i], LV_OBJ_FLAG_HIDDEN, s_reset_pending || i < first || i >= first + 7);
         if (i >= first) lv_obj_set_y(s_rows[i], 38 + static_cast<int>(i - first) * 29);
-        const uint32_t focus = s_reset_pending && i == 8 ? UI_DANGER : UI_ACCENT;
+        const uint32_t focus = s_reset_pending && i == 9 ? UI_DANGER : UI_ACCENT;
         ui_pixel_bg_color(s_rows[i], selected ? focus : UI_BG);
         ui_pixel_text_color(s_names[i], selected ? UI_ON_ACCENT : UI_TEXT);
         ui_pixel_text_color(s_values[i], selected ? UI_ON_ACCENT : UI_TEXT_DIM);
@@ -116,14 +118,17 @@ void refresh_ui() {
     }
     lv_label_set_text(s_values[3], ui_theme_name(s_theme));
     lv_label_set_text(s_values[4], ui_sfx_enabled() ? "开" : "关");
-    lv_label_set_text(s_values[5], "打开");
+    lv_label_set_text(s_values[5], s_school_alarm ? "开" : "关");
     lv_label_set_text(s_values[6], "打开");
-    lv_label_set_text(s_values[7], "查看");
-    lv_label_set_text(s_values[8], s_reset_pending ? "再次确定" : "恢复");
+    lv_label_set_text(s_values[7], "打开");
+    lv_label_set_text(s_values[8], "查看");
+    lv_label_set_text(s_values[9], s_reset_pending ? "再次确定" : "恢复");
     static const char *hints[kRowCount] = {
         "确定后上下调音量", "长按下键满亮两分钟",
         "确定切换熄屏时间", "确定切换主题",
-        "轻触反馈", "手机配网、资料与名片", "设备选网与已存网络", "查看网络、时间与电量", "仅恢复设备设置"
+        "轻触反馈",
+        "关掉后 6:30 不提醒",
+        "手机配网、资料与名片", "设备选网与已存网络", "查看网络、时间与电量", "仅恢复设备设置"
     };
     lv_obj_set_flag(s_confirm, LV_OBJ_FLAG_HIDDEN, !s_reset_pending);
     lv_obj_set_flag(s_help, LV_OBJ_FLAG_HIDDEN, s_reset_pending);
@@ -175,7 +180,8 @@ void create_ui() {
     ui_pixel_battery_set(&s_battery, bsp_battery_soc());
 
     static const char *labels[kRowCount] = {
-        "音量", "屏幕亮度", "自动熄屏", "外观主题", "按键音效", "手机设置", "无线网络", "网络与时间", "恢复默认"
+        "音量", "屏幕亮度", "自动熄屏", "外观主题", "按键音效", "上学提醒",
+        "手机设置", "无线网络", "网络与时间", "恢复默认"
     };
     for (size_t i = 0; i < kRowCount; ++i) {
         const int y = 38 + static_cast<int>(i) * 29;
@@ -209,7 +215,7 @@ void create_ui() {
     lv_obj_remove_flag(s_confirm, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_pos(s_confirm, 12, 42);lv_obj_set_size(s_confirm, 216, 220);
     auto *question = ui_pixel_label(s_confirm, "恢复默认设置？", &ui_font_20, UI_DANGER);
     lv_obj_set_pos(question, 0, 0);lv_obj_set_width(question, 216);
-    auto *consequence = ui_pixel_label(s_confirm, "音量、亮度设为 80%\n60 秒自动熄屏\n主题恢复经典绿\n按键音效开启\nWi-Fi 与个人资料保留\n上下键取消", &buddy_font_16, UI_TEXT);
+    auto *consequence = ui_pixel_label(s_confirm, "音量、亮度设为 80%\n60 秒自动熄屏\n主题恢复经典绿\n按键音效开启\n上学提醒开启\nWi-Fi 与个人资料保留\n上下键取消", &buddy_font_16, UI_TEXT);
     lv_obj_set_pos(consequence, 0, 54);lv_obj_set_width(consequence, 216);
     lv_obj_set_style_text_line_space(consequence, 5, 0);
 
@@ -305,15 +311,18 @@ void settings_on_key(uint8_t btn, app_btn_event_t event, uint16_t) {
                 ui_sfx_set_enabled(!ui_sfx_enabled());
                 break;
             case 5:
+                s_school_alarm = !s_school_alarm;
+                break;
+            case 6:
                 app_registry_switch_to(APP_ID_WIFI);
                 return;
-            case 6:
+            case 7:
                 settings_stop();
                 if (!wifi_picker_open()) settings_start();
                 return;
-            case 7:
-                settings_stop(); network_diagnostics_open(); return;
             case 8:
+                settings_stop(); network_diagnostics_open(); return;
+            case 9:
                 if (!s_reset_pending) {
                     s_reset_pending = true;
                     bsp_lvgl_lock(-1);
@@ -327,6 +336,7 @@ void settings_on_key(uint8_t btn, app_btn_event_t event, uint16_t) {
                 s_timeout = 60;
                 s_theme = UI_THEME_CLASSIC;
                 ui_sfx_set_enabled(true);
+                s_school_alarm = true;
                 rebuild = true;
                 break;
         }
@@ -375,8 +385,12 @@ void settings_bootstrap(void) {
         nvs_get_u16(handle, "timeout", &s_timeout);
         uint8_t theme = static_cast<uint8_t>(UI_THEME_CLASSIC);
         uint8_t key_sound = 1;
+        uint8_t school_on = 1;
         if (nvs_get_u8(handle, "key_sound", &key_sound) == ESP_OK)
             ui_sfx_set_enabled(key_sound != 0);
+        // 没存过就是"开"：老设备升级上来不该突然丢掉上学提醒。
+        if (nvs_get_u8(handle, "school_on", &school_on) == ESP_OK)
+            s_school_alarm = school_on != 0;
         if (nvs_get_u8(handle, "theme", &theme) == ESP_OK && theme < UI_THEME_COUNT) {
             s_theme = static_cast<ui_theme_t>(theme);
         }
@@ -387,9 +401,10 @@ void settings_bootstrap(void) {
     s_timeout = validated(kTimeouts, s_timeout, static_cast<uint16_t>(60));
     ui_theme_set(s_theme);
     apply_settings();
-    ESP_LOGI(kTag, "Loaded volume=%u brightness=%u timeout=%u theme=%s",
+    ESP_LOGI(kTag, "Loaded volume=%u brightness=%u timeout=%u theme=%s school=%d",
              static_cast<unsigned>(s_volume), static_cast<unsigned>(s_brightness),
-             static_cast<unsigned>(s_timeout), ui_theme_name(s_theme));
+             static_cast<unsigned>(s_timeout), ui_theme_name(s_theme),
+             s_school_alarm ? 1 : 0);
 }
 
 namespace {
@@ -421,6 +436,12 @@ uint8_t settings_get_brightness(void) { return s_brightness; }
 uint16_t settings_get_timeout(void) { return s_timeout; }
 ui_theme_t settings_get_theme(void) { return s_theme; }
 bool settings_get_key_sound(void) { return ui_sfx_enabled(); }
+bool settings_get_school_alarm(void) { return s_school_alarm; }
+bool settings_save_school_alarm(bool enabled) {
+    if (!save_percent("school_on", enabled ? 1 : 0)) return false;
+    s_school_alarm = enabled;
+    return true;
+}
 bool settings_save_volume(uint8_t percent) {
     if (percent > 100 || !save_percent("volume", percent)) return false;
     s_volume = percent;

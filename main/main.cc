@@ -5,8 +5,8 @@
 #include "apps/voice/time_sync.h"
 #include "apps/home/home_clock.h"
 #include "launcher/deep_sleep.h"
-#include "launcher/time_guard.h"
 #include "launcher/sleep_schedule.h"
+#include "launcher/wake_router.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_clips.h"
 #include "launcher/ok_gesture.h"
@@ -568,20 +568,19 @@ extern "C" void app_main(void) {
     passport_app_id_t initial_target = app_registry_take_clean_launch();
     timers_restore_after_restart();
 
-    // 定时深睡把我叫醒且已到 06:30(ADR-008 的唯一例外)。必须在这里并入
-    // "首屏目标"决策,不能先 request_switch() 再 switch_to(APP_ID_HOME) ——
-    // switch_to 成功交接时会把 s_pending_target 清成 APP_ID_COUNT,刚登记的
-    // 上学提醒请求会被吞掉,设备停在桌面、提醒不响。
-    if (initial_target == APP_ID_COUNT && deep_sleep_take_school_hint()) {
-        // 与按键唤醒走同一条补对时路径:睡了一夜早就超过 8 小时,这里会真的
-        // 起一次 SNTP(A4)。它是异步的,时钟不可信时 school_alarm_on_wake()
-        // 会返回 WAIT_CLOCK,由 sys_mon 的 school_alarm_pending_enter() 补判。
-        time_guard_on_wake();
-        const school_alarm_wake_t wake = school_alarm_on_wake();
-        // 它会自己检查"是不是工作日 / 在不在窗口内",不在就什么都不做。
-        if (wake == SCHOOL_ALARM_WAKE_ENTER) initial_target = APP_ID_SCHOOL_ALARM;
-        // WAIT_CLOCK:对时结果由 sys_mon 的 school_alarm_pending_enter() 补判。
-        ESP_LOGI(TAG, "Timer wake -> school alarm path, result=%d", (int)wake);
+    // 深睡唤醒(06:30 定时唤醒 或 按 UP 键冷启动)以及任何普通开机(冷启动/软复位
+    // 兜底):统一走 wake_router_on_wake(),与浅睡按键亮屏共享同一套路由规则:
+    // - 06:30 定时唤醒:按 ADR-008 只允许进上学提醒;
+    // - 按 UP 冷启动或 6:30-7:15 手动开机兜底:工作日 6:30-7:15 进上学提醒,
+    //   午/晚饭窗口进吃饭计时;
+    // - 寒暑假关闭上学提醒时,仍会触发 time_guard_on_wake() 保证 8h 自动对时照常运行。
+    // 必须在这里并入"首屏目标"决策,不能先 request_switch() 再 switch_to(HOME)。
+    if (initial_target == APP_ID_COUNT) {
+        const bool timer_school = deep_sleep_take_school_hint();
+        const wake_source_t src = timer_school ? WAKE_SRC_TIMER_SCHOOL : WAKE_SRC_GPIO_DEEP;
+        const wake_decision_t route = wake_router_on_wake(src, false, APP_ID_COUNT);
+        if (route == WAKE_DECISION_SCHOOL_ALARM) initial_target = APP_ID_SCHOOL_ALARM;
+        else if (route == WAKE_DECISION_MEAL) initial_target = APP_ID_MEAL;
     }
 
     bool chime = true;

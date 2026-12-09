@@ -19,6 +19,7 @@
 #include "bsp_battery.h"
 #include "bsp_display.h"
 #include "launcher/app_registry.h"
+#include "launcher/settings.h"
 #include "offline_voice/offline_voice.h"
 #include "offline_voice/voice_lines.h"
 #include "ui_pixel.h"
@@ -466,6 +467,11 @@ extern const passport_app_t g_school_alarm_app = {
 };
 
 extern "C" school_alarm_wake_t school_alarm_on_wake(void) {
+    // 寒暑假:设置里关掉上学提醒后,按键唤醒也不再自动进提醒。
+    if (!settings_get_school_alarm()) {
+        s_waiting_clock = false;
+        return SCHOOL_ALARM_WAKE_NONE;
+    }
     int32_t tod = 0;
     int wday = 0;
     if (!local_time(&tod, nullptr, nullptr, &wday)) {
@@ -484,6 +490,10 @@ extern "C" school_alarm_wake_t school_alarm_on_wake(void) {
 
 extern "C" bool school_alarm_pending_enter(void) {
     if (!s_waiting_clock) return false;
+    if (!settings_get_school_alarm()) {
+        s_waiting_clock = false;
+        return false;
+    }
     int32_t tod = 0;
     int wday = 0;
     if (!local_time(&tod, nullptr, nullptr, &wday)) return false;  // 还没对上

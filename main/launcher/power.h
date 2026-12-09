@@ -15,8 +15,10 @@ extern "C" {
 // device goes straight back to sleep (a bump in a pocket must not boot it).
 void power_boot_check(void);
 
-// Show message (NULL: none), stop Wi-Fi and the panel, wait for UP to be released and
-// enter deep sleep. Never returns.
+// Show message (NULL: none), stop Wi-Fi and the panel, wait for keys to be released
+// and enter deep sleep. When the school alarm setting is on and the clock is valid,
+// keeps the 06:30 RTC timer wakeup (only low-battery shutdown forces GPIO-only).
+// Never returns.
 void power_off(const char *message) __attribute__((noreturn));
 
 // After each battery poll: warns once at 10 % (wakes the screen, dims it to

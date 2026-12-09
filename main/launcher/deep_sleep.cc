@@ -14,6 +14,7 @@
 #include "apps/home/home_clock.h"
 #include "apps/pomodoro/app_pomodoro.h"
 #include "apps/voice/time_sync.h"
+#include "launcher/settings.h"
 #include "bsp_audio.h"
 #include "bsp_battery.h"
 #include "bsp_button.h"
@@ -67,7 +68,7 @@ typedef struct {
     uint8_t  fail_streak;        // 连续"本段漂移异常 / 端口失败"的次数
     uint8_t  fail_bitmap;        // 阶段 B 里哪一步失败(位图),0 = 正常
     uint8_t  target_type;        // sleep_target_t
-    uint8_t  user_off;           // 1 = 上次是用户主动关机(timed=false)
+    uint8_t  user_off;           // 1 = 上次是用户主动关机或无定时目标(timed=false)
     uint8_t  selftest;           // 1 = 这次是串口 'n' 的定时自检,醒来必须回桌面
     // 诊断:上一次唤醒的真实原因与复位原因。真机出问题时 USB 早断了,只能靠
     // 这两个值回来复盘 —— "以为是 GPIO 唤醒,其实是 TIMER" 这种必须能看见。
@@ -147,11 +148,12 @@ bool timed_sleep_enabled() {
 
 bool usb_host_attached() { return usb_serial_jtag_is_connected(); }
 
-// 定时深睡的闸门。任一条否决就不睡。
-bool timed_sleep_allowed() {
+// 深睡的基础闸门。require_clock=true 时（需要算 06:30 计划点）额外要求时钟可信；
+// 寒暑假关闭上学提醒、只走纯 GPIO 深睡时，不需要算计划点，不必被时钟闸门挡死。
+bool deep_sleep_allowed(bool require_clock) {
     if (!timed_sleep_enabled()) return false;
     if (state_valid() && deep_audit_downgraded(s_state.fail_streak)) return false;
-    if (!home_clock_valid()) return false;      // 算不出计划点就别睡
+    if (require_clock && !home_clock_valid()) return false;
     if (usb_host_attached()) return false;      // 插着线永不睡(过去两次"设备静默"的根因)
     return true;
 }
@@ -470,24 +472,33 @@ void deep_sleep_request(void) {
     if (!app_registry_background_idle()) return;
     if (offline_voice_busy()) return;                    // 提醒正在播报
     if (pomodoro_is_active()) return;                    // 番茄钟在计时,睡下去就没了
-    if (!timed_sleep_allowed()) return;
+    const bool need_timer = settings_get_school_alarm();
+    if (!deep_sleep_allowed(need_timer)) return;
     if (esp_timer_get_time() < kFirstEntryUptimeUs &&
         (!state_valid() || s_state.timer_wake_count == 0)) {
         return;                                          // 上电 3 分钟内不睡
     }
-    const sleep_plan_t plan = sleep_schedule_plan(static_cast<int64_t>(time(nullptr)),
-                                                 time_sync_tz_offset_sec(), 0);
-    if (plan.sleep_sec <= 0) return;                     // 已在余量窗口里,醒着等
+    // 寒暑假关闭上学提醒时,没有需要定时自动唤醒的业务(吃饭只靠按键唤醒),
+    // 直接进入纯 GPIO 深睡(0 次定时唤醒,最省电),不再每 15 分钟冷启动空转。
+    if (need_timer) {
+        const sleep_plan_t plan = sleep_schedule_plan(static_cast<int64_t>(time(nullptr)),
+                                                      time_sync_tz_offset_sec(), 0);
+        if (plan.sleep_sec <= 0) return;                     // 已在余量窗口里,醒着等
+    }
     s_request.store(true, std::memory_order_release);
 }
 
 void deep_sleep_process(void) {
     if (!s_request.exchange(false, std::memory_order_acq_rel)) return;
-    if (!timed_sleep_allowed()) return;
+    const bool need_timer = settings_get_school_alarm();
+    if (!deep_sleep_allowed(need_timer)) return;
     // 置标志到现在最多 1 秒,但这 1 秒里完全可能刚开始播报/开始放音频。
     if (!app_registry_background_idle() || offline_voice_busy() ||
         pomodoro_is_active()) {
         return;
+    }
+    if (!need_timer) {
+        power_enter_deep_sleep("idle-no-alarm", false);
     }
     // 置标志到现在最多 1 秒,但计划点可能刚好在这期间滑进余量窗口。
     // 重新算一次:sleep_sec 为 0 就不睡 —— 否则 power_enter_deep_sleep() 会退化成
@@ -566,7 +577,8 @@ bool power_continue_deep_sleep(void) {
 void deep_sleep_log_state(void) {
     ESP_LOGI(kTag, "last wake: cause=%u reset=%u user_off=%u selftest=%u chunk=%lld target=%lld type=%u",
              (unsigned)s_state.last_cause, (unsigned)s_state.last_reset,
-             (unsigned)s_state.user_off, (unsigned)s_state.selftest, (long long)s_state.chunk_wake_epoch,
+             (unsigned)s_state.user_off, (unsigned)s_state.selftest,
+             (long long)s_state.chunk_wake_epoch,
              (long long)s_state.target_epoch, (unsigned)s_state.target_type);
     ESP_LOGI(kTag, "enabled=%d usb=%d clock=%d state=%d streak=%u wakes=%u worst_drift=%ld",
              timed_sleep_enabled() ? 1 : 0, usb_host_attached() ? 1 : 0,
