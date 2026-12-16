@@ -349,6 +349,22 @@ void begin_session() {
 
 void tick(lv_timer_t *) {
     if (!s_screen) return;
+    // 诊断（临时）：每 10 秒一行。用来确认暗屏 + PM 锁释放之后 LVGL 的 tick
+    // 还在不在走 —— 6:30 自动报时一次后 6:35 没动静，怀疑是 light sleep
+    // 期间 lv_timer 不触发。
+    {
+        static int64_t last_diag_us = 0;
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us - last_diag_us >= 10000000LL) {
+            last_diag_us = now_us;
+            int32_t diag_tod = 0;
+            const bool diag_ok = local_time(&diag_tod, nullptr, nullptr, nullptr);
+            ESP_LOGI(kTag, "diag: active=%d tod=%d ok=%d next=%d esp=%lld wall=%lld idle=%d",
+                     (int)s_session.active, (int)diag_tod, (int)diag_ok,
+                     (int)s_session.core.next_due_tod, (long long)(now_us / 1000000),
+                     (long long)time(nullptr), (int)app_registry_is_display_idle());
+        }
+    }
     // 查看窗到期:会话进行中由 render() 的节拍接管;待命页没人管,这里熄回去。
     if (s_peek_until_us && esp_timer_get_time() >= s_peek_until_us) {
         s_peek_until_us = 0;
