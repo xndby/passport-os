@@ -13,6 +13,7 @@
 
 #include "apps/home/home_clock.h"
 #include "apps/pomodoro/app_pomodoro.h"
+#include "apps/school_alarm/school_alarm.h"
 #include "apps/voice/time_sync.h"
 #include "launcher/settings.h"
 #include "bsp_audio.h"
@@ -603,6 +604,14 @@ void deep_sleep_log_state(void) {
                  static_cast<int>(plan.target), static_cast<long long>(plan.wake_epoch),
                  static_cast<int>(plan.sleep_sec));
     }
+    // 诊断(临时): 上学提醒 tick 的 RTC 快照 —— 暗屏待机/light sleep 后
+    // tick_count 有没有继续涨、last_tod 停在哪一秒。
+    school_alarm_diag_t sd;
+    school_alarm_diag_get(&sd);
+    ESP_LOGI(kTag, "school diag: tick=%u last_tod=%d next=%d active=%u screen=%u up=%u",
+             static_cast<unsigned>(sd.tick_count), static_cast<int>(sd.last_tod),
+             static_cast<int>(sd.next_due), static_cast<unsigned>(sd.active),
+             static_cast<unsigned>(sd.screen_on), static_cast<unsigned>(sd.last_uptime_s));
 }
 
 void deep_sleep_timed_selftest(uint32_t seconds) {

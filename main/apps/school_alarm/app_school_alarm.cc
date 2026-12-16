@@ -24,6 +24,7 @@
 #include "offline_voice/voice_lines.h"
 #include "ui_pixel.h"
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -61,6 +62,26 @@ struct Session {
 Session s_session = {{-1, -1, 0, false, false}, 0, -1, 0, false};
 bool s_pending_begin;
 bool s_waiting_clock;  // 唤醒时时钟不可信,等对时后再判定
+
+// 诊断(临时, 2026-12-16):RTC_NOINIT 不随深睡/复位清零,只有断电才失效。
+// tick() 每跑一次就刷一次,按 UP 后从串口 'i' 读回来 —— 用来区分
+// "LVGL tick 在 light sleep 期间停了" 和 "tick 在跑但 poll 不触发"。
+constexpr uint32_t kDiagMagic = 0x41494453u;  // 'SDIA'
+RTC_NOINIT_ATTR school_alarm_diag_t s_diag;
+
+void diag_update(int32_t tod) {
+    if (s_diag.magic != kDiagMagic) {
+        memset(&s_diag, 0, sizeof(s_diag));
+        s_diag.magic = kDiagMagic;
+        s_diag.last_tod = -1;
+    }
+    s_diag.tick_count++;
+    s_diag.last_tod = tod;
+    s_diag.next_due = s_session.core.next_due_tod;
+    s_diag.active = s_session.active ? 1 : 0;
+    s_diag.screen_on = app_registry_screen_is_on() ? 1 : 0;
+    s_diag.last_uptime_s = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+}
 uint16_t s_prev_timeout;
 
 lv_obj_t *s_screen;
@@ -349,22 +370,11 @@ void begin_session() {
 
 void tick(lv_timer_t *) {
     if (!s_screen) return;
-    // 诊断（临时）：每 10 秒一行。用来确认暗屏 + PM 锁释放之后 LVGL 的 tick
-    // 还在不在走 —— 6:30 自动报时一次后 6:35 没动静，怀疑是 light sleep
-    // 期间 lv_timer 不触发。
-    {
-        static int64_t last_diag_us = 0;
-        const int64_t now_us = esp_timer_get_time();
-        if (now_us - last_diag_us >= 10000000LL) {
-            last_diag_us = now_us;
-            int32_t diag_tod = 0;
-            const bool diag_ok = local_time(&diag_tod, nullptr, nullptr, nullptr);
-            ESP_LOGI(kTag, "diag: active=%d tod=%d ok=%d next=%d esp=%lld wall=%lld idle=%d",
-                     (int)s_session.active, (int)diag_tod, (int)diag_ok,
-                     (int)s_session.core.next_due_tod, (long long)(now_us / 1000000),
-                     (long long)time(nullptr), (int)app_registry_is_display_idle());
-        }
-    }
+    // 诊断(临时): 每次 tick 都刷一遍 RTC_NOINIT 计数/时间 —— 不依赖串口,
+    // 按 UP 后 'i' 读回。看 tick_count 增量、last_tod 停在哪一秒。
+    int32_t diag_tod = -2;  // -2 = 时钟不可信
+    if (local_time(&diag_tod, nullptr, nullptr, nullptr)) { /* diag_tod 有效 */ }
+    diag_update(diag_tod);
     // 查看窗到期:会话进行中由 render() 的节拍接管;待命页没人管,这里熄回去。
     if (s_peek_until_us && esp_timer_get_time() >= s_peek_until_us) {
         s_peek_until_us = 0;
@@ -481,6 +491,16 @@ extern const passport_app_t g_school_alarm_app = {
     .stop = stop,
     .on_key = on_key,
 };
+
+extern "C" void school_alarm_diag_get(school_alarm_diag_t *out) {
+    if (!out) return;
+    if (s_diag.magic != kDiagMagic) {
+        memset(out, 0, sizeof(*out));
+        out->last_tod = -1;
+        return;
+    }
+    *out = s_diag;
+}
 
 extern "C" school_alarm_wake_t school_alarm_on_wake(void) {
     // 寒暑假:设置里关掉上学提醒后,按键唤醒也不再自动进提醒。

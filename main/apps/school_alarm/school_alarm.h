@@ -32,6 +32,23 @@ bool school_alarm_pending_enter(void);
 // 丢弃未消费的进入意图(切换失败、或用户改按了小智快捷键时)。
 void school_alarm_cancel_pending(void);
 
+// 诊断(临时, 2026-12-16):确认暗屏待机 / light sleep 期间 tick 还在不在跑。
+// 放在 RTC_NOINIT —— 深睡和普通复位都保留,只有断电才失效(magic 校验)。
+// 不改深度睡眠状态块布局(不碰 kVersion),独立一块。
+typedef struct {
+    uint32_t magic;         // 'SDIA'
+    uint32_t tick_count;    // 累计 tick 回调次数(不清零,看两次读数的差值)
+    int32_t  last_tod;      // 最后一次 tick 的本地秒(-1=从未,-2=时钟不可信)
+    int32_t  next_due;      // 最后一次 tick 看到的 core.next_due_tod
+    uint32_t last_uptime_s; // 最后一次 tick 时的 esp_timer 秒
+    uint8_t  active;        // 最后 tick 时 s_session.active
+    uint8_t  screen_on;     // 最后 tick 时 app_registry_screen_is_on()
+    uint8_t  pad[2];
+} school_alarm_diag_t;
+
+// 拷一份诊断快照给串口 'i'(deep_sleep_log_state)打印。
+void school_alarm_diag_get(school_alarm_diag_t *out);
+
 #ifdef __cplusplus
 }
 #endif
