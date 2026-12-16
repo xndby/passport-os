@@ -222,6 +222,27 @@ static void test_state_size(void) {
     assert(sizeof(school_alarm_state_t) <= 24);
 }
 
+// SNTP 把偏快的 RTC 往回拨:06:30 报完第一声后时钟变成 06:29:xx,
+// 会话不能被判成"窗口关闭",要活着等时间走回 06:30(否则整个早上只报一次)。
+static void test_clock_rollback_keeps_session(void) {
+    school_alarm_state_t s = SCHOOL_ALARM_INITIALIZER;
+    school_alarm_begin(&s, TOD(6, 30, 3));
+    assert(school_alarm_poll(&s, TOD(6, 30, 3)) == SCHOOL_ALARM_TRIGGER_NOW);
+    // 时钟被拨回 06:29:30 → 仍在容忍窗内,保持 active
+    assert(school_alarm_poll(&s, TOD(6, 29, 30)) == SCHOOL_ALARM_TRIGGER_NONE);
+    assert(s.active);
+    // 走回 06:30:00 → 距上次触发太近,顺延到 06:35,不重复报
+    assert(school_alarm_poll(&s, TOD(6, 30, 0)) == SCHOOL_ALARM_TRIGGER_NONE);
+    assert(s.active);
+    assert(s.next_due_tod == TOD(6, 35, 0));
+    // 早于 06:20 才算真离窗
+    school_alarm_state_t s2 = SCHOOL_ALARM_INITIALIZER;
+    school_alarm_begin(&s2, TOD(6, 30, 3));
+    assert(school_alarm_poll(&s2, TOD(6, 30, 3)) == SCHOOL_ALARM_TRIGGER_NOW);
+    assert(school_alarm_poll(&s2, TOD(6, 19, 59)) == SCHOOL_ALARM_TRIGGER_NONE);
+    assert(!s2.active);
+}
+
 int main(void) {
     test_weekday();
     test_window_and_phase();
@@ -232,6 +253,7 @@ int main(void) {
     test_full_morning_sequence();
     test_enter_during_loop_phase();
     test_deactivate_after_window();
+    test_clock_rollback_keeps_session();
     test_voice_text();
     test_readout_format();
     test_state_size();

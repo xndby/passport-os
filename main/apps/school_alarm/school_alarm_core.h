@@ -26,6 +26,9 @@ extern "C" {
 
 // ---- 时间表边界(当日秒数) ----
 #define SCHOOL_ALARM_START_TOD 23400  // 06:30:00 进入窗口起点
+// 时钟被 SNTP 往回拨的容忍窗:06:30 报完第一声后 RTC 偏快被校回 06:29:xx,
+// 这不算"窗口已关闭",会话必须活着等到时间走回 06:30(否则整个早上只报一次)。
+#define SCHOOL_ALARM_BACKWARD_GRACE_SEC 600  // 06:20:00 ~ 06:29:59 不算离窗
 #define SCHOOL_ALARM_GRID_END 25260   // 07:01:00 5 分钟节奏结束
 #define SCHOOL_ALARM_LOOP_START 25800 // 07:10:00 循环亮屏段开始
 #define SCHOOL_ALARM_DEADLINE 26100   // 07:15:00 截止,进入闪烁收尾

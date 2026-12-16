@@ -41,9 +41,11 @@ typedef struct {
     int32_t  last_tod;      // 最后一次 tick 的本地秒(-1=从未,-2=时钟不可信)
     int32_t  next_due;      // 最后一次 tick 看到的 core.next_due_tod
     uint32_t last_uptime_s; // 最后一次 tick 时的 esp_timer 秒
+    uint32_t end_count;     // end_session() 累计调用次数
     uint8_t  active;        // 最后 tick 时 s_session.active
     uint8_t  screen_on;     // 最后 tick 时 app_registry_screen_is_on()
-    uint8_t  pad[2];
+    uint8_t  last_end_reason; // 1=window closed 2=final done 3=stop
+    uint8_t  pad[5];
 } school_alarm_diag_t;
 
 // 拷一份诊断快照给串口 'i'(deep_sleep_log_state)打印。

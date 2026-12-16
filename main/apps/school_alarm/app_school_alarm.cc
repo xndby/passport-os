@@ -218,6 +218,10 @@ void end_session(const char *reason) {
     s_session.active = false;
     s_session.final_deadline_us = 0;
     offline_voice_stop();
+    // 诊断:记下是哪种结束,便于从串口 'i' 反推(1=window closed 2=final done 3=stop)
+    s_diag.end_count++;
+    s_diag.last_end_reason = (strcmp(reason, "window closed") == 0) ? 1
+                                 : (strcmp(reason, "final done") == 0) ? 2 : 3;
     // 用 SCR_DIM 而不是裸 leave:它会把 timer 周期和背光状态一起还原,也顺手
     // 退出 idle(停在 idle 里会和注册表的 s_screen_on 打架)。结束时只关背光、
     // 保留画面,超时到了再由系统 DISPOFF。
@@ -293,6 +297,14 @@ void render() {
 
     const school_alarm_phase_t phase = school_alarm_phase_at(tod);
     if (phase == SCHOOL_ALARM_PHASE_NONE) {
+        // 时钟被 SNTP 往回拨到 06:30 之前几分钟(偏快的 RTC 被校回来):
+        // 这不是"窗口关闭",暗屏等时间走回 06:30 再继续,别 end_session。
+        // 与 school_alarm_poll 的容忍窗同一套判定。
+        if (tod < SCHOOL_ALARM_START_TOD &&
+            tod >= SCHOOL_ALARM_START_TOD - SCHOOL_ALARM_BACKWARD_GRACE_SEC) {
+            set_screen(false);
+            return;
+        }
         end_session("window closed");
         return;
     }

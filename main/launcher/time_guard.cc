@@ -33,7 +33,10 @@ bool stale() {
     const int64_t last = home_clock_last_sync();
     if ((int64_t)now < kMinValidEpoch) return true;
     if (last <= 0) return true;
-    return (int64_t)now - last > kMaxAgeSec;
+    // 双向判断:时钟被往回拨(now < last)也要重对,只判 now-last > 8h 的话
+    // 倒拨之后差值恒为负,永远补不回来。
+    const int64_t diff = (int64_t)now - last;
+    return diff > kMaxAgeSec || diff < -kMaxAgeSec;
 }
 
 // 返回 true 表示时间已新鲜。

@@ -87,6 +87,15 @@ school_alarm_trigger_t school_alarm_poll(school_alarm_state_t *s, int32_t tod) {
 
     const school_alarm_phase_t phase = school_alarm_phase_at(tod);
     if (phase == SCHOOL_ALARM_PHASE_NONE) {
+        // SNTP 校时可能把偏快的 RTC 往回拨:06:30 刚报完第一声,时间被拨回
+        // 06:29:xx → phase 变 NONE。这时不能关会话(否则整个早上只剩一次报时,
+        // 2026-12-16 真机实测到的"只报一次"根因)。落在 06:30 前 10 分钟内就
+        // 保持 active,回到窗口后照常继续;真正离窗(>= 07:17 或早于 06:20)才结束。
+        if (tod < SCHOOL_ALARM_START_TOD &&
+            tod >= SCHOOL_ALARM_START_TOD - SCHOOL_ALARM_BACKWARD_GRACE_SEC) {
+            if (s->next_due_tod < SCHOOL_ALARM_START_TOD) s->next_due_tod = SCHOOL_ALARM_START_TOD;
+            return SCHOOL_ALARM_TRIGGER_NONE;
+        }
         s->active = false;
         return SCHOOL_ALARM_TRIGGER_NONE;
     }
